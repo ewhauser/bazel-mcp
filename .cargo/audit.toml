@@ -1,0 +1,8 @@
+[advisories]
+# Keep in step with the rmcp entries in deny.toml, which explains why rmcp is
+# pinned to 2.2.0. Both advisories are in client code behind rmcp features this
+# workspace does not enable. Remove these when rmcp is upgraded to >=3.9.0.
+ignore = [
+  "RUSTSEC-2026-0457", # rmcp OAuth client SSRF filter (`auth` feature, not enabled)
+  "RUSTSEC-2026-0462", # rmcp Streamable HTTP client buffering (feature not enabled)
+]
