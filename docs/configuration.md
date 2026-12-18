@@ -92,6 +92,11 @@ When `aspect.executable` is omitted, the server resolves `aspect` from its
 `PATH`. The underlying Bazel executable still follows the normal discovery
 rules and is passed to Aspect through `BAZEL_REAL`; commands not listed in
 `aspect.commands` continue to invoke Bazel directly.
+When discovery selects the workspace `tools/bazel` wrapper, Aspect instead
+receives the first `bazelisk` or `bazel` on `PATH` that is not that wrapper.
+`BAZEL_REAL` is Bazelisk's name for the real Bazel, and a wrapper that receives
+itself there forwards to itself forever. Bazelisk still applies the wrapper to
+Aspect's nested Bazel invocations.
 The `run` command cannot be routed through Aspect CLI; its privacy controls
 require the direct Bazel driver.
 
