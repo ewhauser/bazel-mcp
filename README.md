@@ -155,7 +155,14 @@ For `test` and `coverage`, the `tests` counts are Bazel test targets, not
 individual cases inside a target. If BEP summaries are missing, the server
 recovers counts from BEP test attempts or Bazel's short console summary. It
 distinguishes no test targets from unavailable counts when neither source can
-provide a count.
+provide a count. The console fallback also covers failed runs: each target that
+finally failed or timed out gets a `test` diagnostic with its `test.log` path
+and the tail of its test output, and a flaky target that passed on retry is
+counted as flaky, not failed.
+
+When a `test` or `coverage` run passes `--test_filter` or `--test_arg`, the
+result lists the test cases each target reported in `test.xml` as bounded
+`test` diagnostics, and warns about any target that executed no test case.
 
 The Bazel `run` command is denied by default. Once enabled by server policy, it
 accepts one explicit `target` and a separate sensitive `program_args` list:

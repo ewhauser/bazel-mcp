@@ -261,6 +261,268 @@ async fn successful_test_recovers_count_from_bazel_console_when_bep_is_missing()
     );
 }
 
+/// A fake Bazel that produces no BEP, prints `console`, and exits with `code`.
+async fn console_only_service(
+    root: &TempDir,
+    workspace: &Path,
+    console: &str,
+    code: i32,
+) -> InvocationService {
+    let console_path = root.path().join("console.txt");
+    tokio::fs::write(&console_path, console).await.unwrap();
+    configured_service(
+        root,
+        workspace,
+        &format!(
+            "#!/bin/sh\nif [ \"${{1:-}}\" = --version ]; then echo 'bazel 9.1.0'; exit 0; fi\ncat '{}'\nexit {code}\n",
+            console_path.display()
+        ),
+        |_| {},
+    )
+    .await
+}
+
+#[tokio::test]
+async fn failed_test_recovers_failing_targets_from_bazel_console_when_bep_is_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    tokio::fs::create_dir(&workspace).await.unwrap();
+    let testlogs = root
+        .path()
+        .join("output/execroot/_main/bazel-out/k8-fastbuild/testlogs");
+    let fail_directory = testlogs.join("pkg/fail_test");
+    tokio::fs::create_dir_all(&fail_directory).await.unwrap();
+    let log = fail_directory.join("test.log");
+    tokio::fs::write(
+        &log,
+        "=== RUN   TestInvoiceTotal\n    invoice_test.go:18: got 42; want 41\n--- FAIL: TestInvoiceTotal (0.00s)\nFAIL\n",
+    )
+    .await
+    .unwrap();
+    let separator = "=".repeat(80);
+    let console = format!(
+        "FAIL: //pkg:fail_test (Exit 1) (see {log})\n==================== Test output for //pkg:fail_test:\n=== RUN   TestInvoiceTotal\n    invoice_test.go:18:\n        \tError:      \tReceived unexpected error:\n        \t            \tgot 42; want 41\n--- FAIL: TestInvoiceTotal (0.00s)\nFAIL\n{separator}\n//pkg:pass_test    PASSED in 0.3s\n//pkg:flaky_test    FLAKY, failed in 1 out of 2 in 0.5s\n//pkg:fail_test    FAILED in 0.0s\n  {log}\n//pkg:slow_test    TIMEOUT in 60.0s\n\nExecuted 4 out of 4 tests: 2 tests pass and 2 fail locally.\n",
+        log = log.display()
+    );
+    let service = console_only_service(&root, &workspace, &console, 3).await;
+    let record = service
+        .run(InvocationRequest::new(
+            workspace,
+            BazelCommand::Test,
+            vec!["//...".into()],
+        ))
+        .await
+        .unwrap();
+
+    let summary = record.summary.unwrap();
+    assert!(!summary.success);
+    assert_eq!(summary.test_counts.passed, 1);
+    assert_eq!(summary.test_counts.flaky, 1);
+    assert_eq!(summary.test_counts.failed, 1);
+    assert_eq!(summary.test_counts.incomplete, 1);
+    assert_eq!(summary.target_counts.requested, 4);
+    assert_eq!(summary.target_counts.succeeded, 4);
+    assert_eq!(
+        summary.headline,
+        "Bazel test failed: 2 of 4 test targets failed: //pkg:fail_test, //pkg:slow_test (from Bazel console summary; BEP test results unavailable)"
+    );
+    let statuses = summary
+        .tests
+        .iter()
+        .map(|test| (test.label.as_str(), test.status))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        statuses,
+        [
+            ("//pkg:fail_test", TestStatus::Failed),
+            ("//pkg:flaky_test", TestStatus::Flaky),
+            ("//pkg:pass_test", TestStatus::Passed),
+            ("//pkg:slow_test", TestStatus::TimedOut),
+        ]
+    );
+    let failed = summary
+        .diagnostics
+        .iter()
+        .find(|diagnostic| {
+            diagnostic
+                .message
+                .starts_with("Test failed: //pkg:fail_test (Exit 1)")
+        })
+        .expect("console diagnostic for the failing target");
+    assert_eq!(failed.category, DiagnosticCategory::Test);
+    assert_eq!(failed.target.as_deref(), Some("//pkg:fail_test"));
+    assert!(failed.message.contains("testlogs/pkg/fail_test/test.log"));
+    assert!(failed.message.contains("got 42; want 41"));
+    assert!(summary.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .starts_with("Test timed out: //pkg:slow_test")
+    }));
+    // A flaky target passed on retry; it is not an error.
+    assert!(!summary.diagnostics.iter().any(|diagnostic| {
+        diagnostic.severity == Severity::Error
+            && diagnostic.target.as_deref() == Some("//pkg:flaky_test")
+    }));
+    // testify's padded `Error:` field is test output, not a loading failure.
+    assert!(
+        !summary
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.category == DiagnosticCategory::Loading)
+    );
+    // The log named on the console is snapshotted like a BEP test log.
+    let failed_test = &summary.tests[0];
+    assert!(failed_test.test_log_available);
+    assert_eq!(summary.inspect_hint, Some(InspectHint::TestLog));
+}
+
+#[tokio::test]
+async fn console_fallback_keeps_the_build_failure_as_the_headline_when_no_test_ran() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    tokio::fs::create_dir(&workspace).await.unwrap();
+    let console = "ERROR: no such target '//pkg:missing'\n//pkg:broken_test    FAILED TO BUILD\n//pkg:other_test    NO STATUS\n\nExecuted 0 out of 2 tests: 1 fails to build and 1 was skipped.\n";
+    let service = console_only_service(&root, &workspace, console, 1).await;
+    let record = service
+        .run(InvocationRequest::new(
+            workspace,
+            BazelCommand::Test,
+            vec!["//...".into()],
+        ))
+        .await
+        .unwrap();
+
+    let summary = record.summary.unwrap();
+    assert!(!summary.success);
+    assert_eq!(
+        summary.headline,
+        "Bazel failed: ERROR: no such target '//pkg:missing'"
+    );
+    assert_eq!(summary.test_counts.failed, 0);
+    assert_eq!(summary.test_counts.incomplete, 1);
+    assert_eq!(summary.target_counts.failed, 1);
+    assert!(
+        !summary
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.category == DiagnosticCategory::Test)
+    );
+}
+
+#[tokio::test]
+async fn filtered_test_lists_executed_cases_and_flags_targets_that_ran_none() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    tokio::fs::create_dir(&workspace).await.unwrap();
+    let testlogs = root
+        .path()
+        .join("output/execroot/_main/bazel-out/k8-fastbuild/testlogs");
+    for (target, xml) in [
+        (
+            "match_test",
+            r#"<testsuites><testsuite name="pkg" tests="2"><testcase name="TestInvoiceTotal" time="0.01"/><testcase name="TestInvoiceRounding" time="0.01"/></testsuite></testsuites>"#,
+        ),
+        (
+            "empty_test",
+            r#"<testsuites><testsuite name="pkg" tests="0"></testsuite></testsuites>"#,
+        ),
+        (
+            "opaque_test",
+            r#"<testsuites><testsuite name="pkg/opaque_test" tests="1"><testcase name="pkg/opaque_test" status="run"/></testsuite></testsuites>"#,
+        ),
+    ] {
+        let directory = testlogs.join("pkg").join(target);
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        tokio::fs::write(directory.join("test.xml"), xml)
+            .await
+            .unwrap();
+    }
+    std::os::unix::fs::symlink(&testlogs, workspace.join("bazel-testlogs")).unwrap();
+    let console = "//pkg:match_test    PASSED in 0.3s\n//pkg:empty_test    PASSED in 0.1s\n//pkg:opaque_test    PASSED in 0.1s\n\nExecuted 3 out of 3 tests: 3 tests pass.\n";
+    let service = console_only_service(&root, &workspace, console, 0).await;
+    let record = service
+        .run(InvocationRequest::new(
+            workspace,
+            BazelCommand::Test,
+            vec!["--test_filter=TestInvoice".into(), "//pkg/...".into()],
+        ))
+        .await
+        .unwrap();
+
+    let summary = record.summary.unwrap();
+    assert!(summary.success);
+    assert_eq!(summary.test_counts.passed, 3);
+    assert_eq!(
+        summary.headline,
+        "Bazel test succeeded: 3 test targets passed (from Bazel console summary; BEP test results unavailable); 1 test target executed no test cases with --test_filter=TestInvoice"
+    );
+    let messages = summary
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.severity, diagnostic.message.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            (
+                Severity::Warning,
+                "No test cases executed in //pkg:empty_test: --test_filter=TestInvoice selected nothing"
+            ),
+            (
+                Severity::Note,
+                "Executed 2 test cases in //pkg:match_test: TestInvoiceTotal passed, TestInvoiceRounding passed"
+            ),
+        ]
+    );
+    let matched = summary
+        .tests
+        .iter()
+        .find(|test| test.label == "//pkg:match_test")
+        .unwrap();
+    assert_eq!(matched.cases.len(), 2);
+    assert_eq!(matched.cases[0].name, "TestInvoiceTotal");
+    assert_eq!(matched.cases[0].status, TestStatus::Passed);
+}
+
+#[tokio::test]
+async fn unfiltered_test_does_not_list_passing_cases() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    tokio::fs::create_dir(&workspace).await.unwrap();
+    let testlogs = root
+        .path()
+        .join("output/execroot/_main/bazel-out/k8-fastbuild/testlogs");
+    let directory = testlogs.join("pkg/match_test");
+    tokio::fs::create_dir_all(&directory).await.unwrap();
+    tokio::fs::write(
+        directory.join("test.xml"),
+        r#"<testsuites><testsuite name="pkg" tests="0"></testsuite></testsuites>"#,
+    )
+    .await
+    .unwrap();
+    std::os::unix::fs::symlink(&testlogs, workspace.join("bazel-testlogs")).unwrap();
+    let console =
+        "//pkg:match_test    PASSED in 0.3s\n\nExecuted 1 out of 1 test: 1 test passes.\n";
+    let service = console_only_service(&root, &workspace, console, 0).await;
+    let record = service
+        .run(InvocationRequest::new(
+            workspace,
+            BazelCommand::Test,
+            vec!["//pkg/...".into()],
+        ))
+        .await
+        .unwrap();
+
+    let summary = record.summary.unwrap();
+    assert!(summary.success);
+    assert!(summary.diagnostics.is_empty());
+    assert!(summary.tests[0].cases.is_empty());
+    assert_eq!(
+        summary.headline,
+        "Bazel test succeeded: 1 test targets passed (from Bazel console summary; BEP test results unavailable)"
+    );
+}
+
 async fn wait_for_path(path: &Path) {
     for _ in 0..500 {
         if path.exists() {

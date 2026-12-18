@@ -1,0 +1,12 @@
+{
+  "case_list_known": true,
+  "diagnostic": {
+    "severity": "warning",
+    "category": "test",
+    "message": "No test cases executed in //pkg:filtered_test: --test_filter=TestInvoice selected nothing",
+    "location": null,
+    "target": "//pkg:filtered_test",
+    "action": null,
+    "repetition_count": 1
+  }
+}

@@ -1,0 +1,18 @@
+INFO: Analyzed 2 targets (0 packages loaded, 0 targets configured).
+FAIL: //pkg:flaky_test (Exit 1) (see /home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/flaky_test/test_attempts/attempt_1.log)
+INFO: From Testing //pkg:flaky_test:
+==================== Test output for //pkg:flaky_test:
+--- FAIL: TestSometimes (0.01s)
+    flaky_test.go:14: connection reset by peer
+FAIL
+================================================================================
+FLAKY: //pkg:flaky_test (Summary)
+      /home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/flaky_test/test_attempts/attempt_1.log
+INFO: Found 2 test targets...
+INFO: Elapsed time: 2.118s, Critical Path: 1.52s
+INFO: Build completed successfully, 6 total actions
+//pkg:pass_test                                                 (cached) PASSED in 0.3s
+//pkg:flaky_test                                                          FLAKY, failed in 1 out of 2 in 0.5s
+  /home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/flaky_test/test_attempts/attempt_1.log
+
+Executed 1 out of 2 tests: 2 tests pass.

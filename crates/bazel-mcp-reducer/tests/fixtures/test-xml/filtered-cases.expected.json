@@ -1,0 +1,12 @@
+{
+  "case_list_known": true,
+  "diagnostic": {
+    "severity": "note",
+    "category": "test",
+    "message": "Executed 2 test cases in //pkg:filtered_test: TestInvoiceTotal passed, TestInvoiceRounding failed, TestInvoiceLegacy skipped",
+    "location": null,
+    "target": "//pkg:filtered_test",
+    "action": null,
+    "repetition_count": 1
+  }
+}

@@ -1,4 +1,4 @@
-use bazel_mcp_types::{TestCase, TestStatus};
+use bazel_mcp_types::{Diagnostic, DiagnosticCategory, Severity, TestCase, TestStatus};
 use quick_xml::de::from_str;
 use serde::Deserialize;
 use thiserror::Error;
@@ -29,6 +29,8 @@ struct Case {
     name: String,
     #[serde(rename = "@time")]
     time: Option<f64>,
+    #[serde(rename = "@status")]
+    status: Option<String>,
     failure: Option<Message>,
     error: Option<Message>,
     skipped: Option<Message>,
@@ -43,6 +45,114 @@ struct Message {
 }
 
 pub fn parse_test_xml(input: &str) -> Result<Vec<TestCase>, TestXmlError> {
+    Ok(parse_cases(input)?
+        .into_iter()
+        .map(|(case, _)| case)
+        .collect())
+}
+
+/// Lists the test cases a target reported in `test.xml`, without cases the
+/// framework recorded as not run (gtest `status="notrun"`).
+///
+/// Returns `None` when the document is the placeholder Bazel writes for a test
+/// that produced no XML of its own: one case named after the target, which
+/// says nothing about the cases that ran.
+pub fn parse_reported_test_cases(
+    input: &str,
+    label: &str,
+) -> Result<Option<Vec<TestCase>>, TestXmlError> {
+    let cases = parse_cases(input)?;
+    if let [(case, _)] = cases.as_slice()
+        && is_placeholder_case_name(&case.name, label)
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        cases
+            .into_iter()
+            .filter(|(_, not_run)| !not_run)
+            .map(|(case, _)| case)
+            .collect(),
+    ))
+}
+
+/// Number of cases that actually executed: reported and not skipped.
+#[must_use]
+pub fn executed_case_count(cases: &[TestCase]) -> usize {
+    cases
+        .iter()
+        .filter(|case| case.status != TestStatus::Skipped)
+        .count()
+}
+
+/// Describes the cases a filtered test target executed. A target that executed
+/// none is a warning: the run passes although the filter selected nothing.
+#[must_use]
+pub fn executed_cases_diagnostic(
+    label: &str,
+    selector: &str,
+    cases: &[TestCase],
+    max_bytes: usize,
+) -> Diagnostic {
+    let executed = executed_case_count(cases);
+    let (severity, message) = if executed == 0 {
+        (
+            Severity::Warning,
+            format!("No test cases executed in {label}: {selector} selected nothing"),
+        )
+    } else {
+        let mut message = format!(
+            "Executed {executed} test case{} in {label}: ",
+            if executed == 1 { "" } else { "s" }
+        );
+        let mut listed = 0_usize;
+        for case in cases {
+            let status = match case.status {
+                TestStatus::Passed => "passed",
+                TestStatus::Skipped => "skipped",
+                TestStatus::Flaky => "flaky",
+                TestStatus::TimedOut => "timed out",
+                _ => "failed",
+            };
+            let separator = if listed == 0 { "" } else { ", " };
+            let entry = format!("{separator}{} {status}", case.name);
+            // Reserve room for the omission marker.
+            if message.len() + entry.len() + 24 > max_bytes {
+                break;
+            }
+            message.push_str(&entry);
+            listed += 1;
+        }
+        if listed < cases.len() {
+            let separator = if listed == 0 { "" } else { ", " };
+            message.push_str(&format!("{separator}… {} more", cases.len() - listed));
+        }
+        (Severity::Note, message)
+    };
+    Diagnostic {
+        severity,
+        category: DiagnosticCategory::Test,
+        message,
+        location: None,
+        target: Some(label.to_owned()),
+        action: None,
+        repetition_count: 1,
+    }
+}
+
+fn is_placeholder_case_name(name: &str, label: &str) -> bool {
+    let label = label.rsplit_once("//").map_or(label, |(_, label)| label);
+    let (package, target) = label.split_once(':').unwrap_or(("", label));
+    if package.is_empty() {
+        name == target
+    } else {
+        name.strip_prefix(package)
+            .and_then(|rest| rest.strip_prefix('/'))
+            == Some(target)
+    }
+}
+
+fn parse_cases(input: &str) -> Result<Vec<(TestCase, bool)>, TestXmlError> {
     let document: Document = from_str(input)?;
     Ok(document
         .cases
@@ -56,12 +166,19 @@ pub fn parse_test_xml(input: &str) -> Result<Vec<TestCase>, TestXmlError> {
             } else {
                 (TestStatus::Passed, None)
             };
-            TestCase {
-                name: case.name,
-                status,
-                duration_ms: case.time.and_then(duration_ms),
-                message: detail,
-            }
+            let not_run = case
+                .status
+                .as_deref()
+                .is_some_and(|status| status.eq_ignore_ascii_case("notrun"));
+            (
+                TestCase {
+                    name: case.name,
+                    status,
+                    duration_ms: case.time.and_then(duration_ms),
+                    message: detail,
+                },
+                not_run,
+            )
         })
         .collect())
 }
@@ -114,5 +231,88 @@ mod tests {
         assert_eq!(cases[0].status, TestStatus::Passed);
         assert_eq!(cases[1].status, TestStatus::Skipped);
         assert_eq!(cases[1].message.as_deref(), Some("later"));
+    }
+
+    #[test]
+    fn reported_cases_drop_not_run_and_detect_bazel_placeholder() {
+        let cases = parse_reported_test_cases(
+            r#"<testsuites><testsuite><testcase name="Ran" status="run"/><testcase name="DISABLED_Off" status="notrun"/></testsuite></testsuites>"#,
+            "//pkg:t",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0].name, "Ran");
+
+        let placeholder = r#"<testsuites><testsuite name="pkg/t" tests="1" failures="0" errors="0"><testcase name="pkg/t" status="run" duration="0" time="0"></testcase></testsuite></testsuites>"#;
+        assert_eq!(
+            parse_reported_test_cases(placeholder, "//pkg:t").unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_reported_test_cases(placeholder, "//other:t")
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let empty = parse_reported_test_cases(
+            r#"<testsuites><testsuite name="pkg" tests="0"></testsuite></testsuites>"#,
+            "//pkg:t",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn executed_case_listing_is_bounded_and_flags_empty_selections() {
+        let case = |name: &str, status| TestCase {
+            name: name.to_owned(),
+            status,
+            duration_ms: None,
+            message: None,
+        };
+        let empty = executed_cases_diagnostic("//pkg:t", "--test_filter=Nope", &[], 400);
+        assert_eq!(empty.severity, Severity::Warning);
+        assert_eq!(
+            empty.message,
+            "No test cases executed in //pkg:t: --test_filter=Nope selected nothing"
+        );
+        let only_skipped = executed_cases_diagnostic(
+            "//pkg:t",
+            "--test_filter=Skip",
+            &[case("TestSkip", TestStatus::Skipped)],
+            400,
+        );
+        assert_eq!(only_skipped.severity, Severity::Warning);
+
+        let listed = executed_cases_diagnostic(
+            "//pkg:t",
+            "--test_filter=Test",
+            &[
+                case("TestA", TestStatus::Passed),
+                case("TestB", TestStatus::Failed),
+            ],
+            400,
+        );
+        assert_eq!(listed.severity, Severity::Note);
+        assert_eq!(
+            listed.message,
+            "Executed 2 test cases in //pkg:t: TestA passed, TestB failed"
+        );
+
+        let many = (0..100)
+            .map(|index| case(&format!("TestCaseNumber{index}"), TestStatus::Passed))
+            .collect::<Vec<_>>();
+        let bounded = executed_cases_diagnostic("//pkg:t", "--test_filter=Test", &many, 200);
+        assert!(bounded.message.len() <= 200);
+        assert!(
+            bounded
+                .message
+                .starts_with("Executed 100 test cases in //pkg:t: TestCaseNumber0 passed")
+        );
+        assert!(bounded.message.ends_with(" more"));
     }
 }
