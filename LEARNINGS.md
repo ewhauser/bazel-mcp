@@ -33,3 +33,10 @@ MCP efficiency. Do not include secrets or raw sensitive output.
 - Impact: neither the run result nor a bounded log inspection explained the failure. Investigating it required extra CI runs and a harness change to inspect `server/jvm.out` before the isolated runtime was deleted.
 - Follow-up: on server-start failures, capture a bounded, redacted JVM startup log from the effective output base into durable evidence and surface its actionable error through the normal inspection flow.
 - Codex Thread ID: `01a07230-796a-77d1-9609-55bc1b9e4b4c`.
+
+### Stale module lockfile failures hide the cause
+
+- Symptom: agent-mode `mod deps --lockfile_mode=error` against a `MODULE.bazel.lock` missing crate facts returned `headline: "Bazel failed: ERROR: Results may be incomplete as 1 extension failed."` with that same line as the only diagnostic, `truncated: true`, and no `available_views`. Invocation: `01a28a5b-40f5-7e03-b4e5-5a31a63f087a`.
+- Impact: the result named neither the failing extension nor the out-of-date lockfile, and offered no inspection view, so the cause had to be inferred from a second `mod deps --lockfile_mode=update` invocation and the resulting file diff.
+- Follow-up: for `mod` commands, promote the preceding extension or lockfile error line over the trailing "Results may be incomplete" summary, and expose a log view whenever the result is marked truncated. Add a fixture for a strict-lockfile failure.
+- Claude Code session ID (no Codex thread): `68475259-e5b0-4d7d-a7f3-1f5ee4d603e8`.

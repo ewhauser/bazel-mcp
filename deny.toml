@@ -15,10 +15,11 @@ confidence-threshold = 0.8
 exceptions = []
 
 [advisories]
-# starlark 0.14.2 depends on these unmaintained crates and has no newer release
-# or safe transitive upgrade. They are maintenance advisories, not known
-# vulnerabilities. Keep the exceptions scoped by advisory so new findings fail.
+# Keep the exceptions scoped by advisory so new findings fail.
 ignore = [
+  # starlark 0.14.2 depends on these unmaintained crates and has no newer
+  # release or safe transitive upgrade. They are maintenance advisories, not
+  # known vulnerabilities.
   "RUSTSEC-2023-0089", # atomic-polyfill via pagable
   "RUSTSEC-2024-0388", # derivative via starlark/starlark_syntax
   "RUSTSEC-2024-0436", # paste via starlark
