@@ -12,7 +12,8 @@ pub use command::validate_command;
 pub use config::{PolicyConfig, RawPolicyConfig};
 pub use environment::filtered_environment;
 pub use executable::{
-    resolve_aspect_executable, resolve_bazel_executable, resolve_bazel_executable_excluding,
+    resolve_aspect_bazel_executable, resolve_aspect_executable, resolve_bazel_executable,
+    resolve_bazel_executable_excluding,
 };
 pub use flags::{
     effective_output_base, validate_arguments, validate_aspect_arguments, validate_query_arguments,
@@ -67,6 +68,10 @@ pub enum PolicyError {
     ExecutableNotFound(PathBuf),
     #[error("could not resolve the Aspect CLI executable: {0}")]
     AspectExecutableNotFound(PathBuf),
+    #[error(
+        "Aspect needs a Bazel or Bazelisk on PATH because {0} is a wrapper that expects BAZEL_REAL to name the real Bazel; install one or set bazel_executable"
+    )]
+    AspectBazelNotFound(PathBuf),
     #[error("Aspect command argument overrides a server-owned setting: {0}")]
     AspectReservedArgument(String),
     #[error("Aspect lint --fix is disabled; set aspect.allow_workspace_mutation = true to opt in")]
