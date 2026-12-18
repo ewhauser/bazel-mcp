@@ -381,6 +381,12 @@ set, or the invocation begins with `bazel-mcp passthrough --`.
 - The launch directory is resolved to its nearest Bazel workspace ancestor.
 - Bazel argv is split into startup arguments, a configured command, and command
   arguments without shell evaluation.
+- Allowed `info`, `version`, and `help` invocations, including the commandless
+  `--version` and `--help` forms, run the resolved real Bazel with inherited
+  stdio so that stdout is exactly Bazel's value.
+- Argv that names no allowed or denied command runs the resolved real Bazel
+  with inherited stdio after a one-line stderr note. A denied command is never
+  passed through.
 - Execution uses `InvocationService`, the normal command and flag policy, the
   configured reducers and redaction, and the configured result encoding.
 - Raw output and BEP evidence are captured in a private invocation-scoped
@@ -390,12 +396,6 @@ set, or the invocation begins with `bazel-mcp passthrough --`.
   exit code. Non-Bazel wrapper failures use exit code 2.
 - An ephemeral result MUST NOT advertise inspection views or an inspect hint.
   When omitted evidence exists, it provides a bounded rerun hint instead.
-- Allowed `info`, `version`, and `help` invocations, including the commandless
-  `--version` and `--help` forms, run the resolved real Bazel with inherited
-  stdio so that stdout is exactly Bazel's value.
-- Argv that names no allowed or denied command runs the resolved real Bazel
-  with inherited stdio after a one-line stderr note. A denied command is never
-  passed through.
 - A leading `--no-agent-mode` removes the wrapper flag and invokes the resolved
   real Bazel with inherited stdio and the remaining argv. This bypass is
   explicit and does not apply agent-mode command or presentation policy.
