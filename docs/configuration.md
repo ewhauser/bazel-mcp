@@ -375,6 +375,21 @@ private temporary filesystem store that is deleted before exit. Consequently
 or other normally inspectable detail produces a `rerun_hint` instead of
 promising retained evidence.
 
+Two kinds of invocation are not captured and run the resolved real Bazel with
+the original argv and inherited standard streams:
+
+- `info`, `version`, and `help` (including a bare `bazel`, `--version`, and
+  `--help`), when the command policy allows them. Their stdout is the value
+  the caller asked for, so `$(bazel info bazel-testlogs)` works unchanged.
+- Argv in which no argument names a command from `allowed_commands` or
+  `denied_commands`, such as an Aspect `lint` task that is not configured.
+  The wrapper writes the one-line note `bazel-mcp: no configured Bazel command
+  in argv; running Bazel unfiltered` to stderr first.
+
+To have agent mode refuse a verb instead of passing it through, list it in
+`denied_commands`. To get a bounded result for it, add it to
+`allowed_commands` and, for Aspect tasks, to `[aspect].commands`.
+
 Put `--no-agent-mode` first to bypass capture and filtering:
 
 ```sh

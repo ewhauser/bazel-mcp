@@ -34,6 +34,26 @@ if [ "${1:-}" = "--version" ]; then
   printf 'bazel 9.1.0\n'
   exit 0
 fi
+case "${1:-}" in
+  info)
+    printf 'INFO: Invocation ID: synthetic\n' >&2
+    printf '/output/base/bazel-testlogs\n'
+    exit 0
+    ;;
+  version)
+    printf 'Build label: 9.1.0\n'
+    exit 0
+    ;;
+  help)
+    printf 'Usage: bazel <command> <options> ...\n'
+    exit 0
+    ;;
+  lint)
+    printf 'LINT_STDOUT %s\n' "$*"
+    printf 'LINT_STDERR\n' >&2
+    exit 3
+    ;;
+esac
 printf 'RAW_STDOUT should not be replayed\n'
 printf 'ERROR: RAW_SECRET synthetic compiler failure\n' >&2
 exit 7
@@ -179,6 +199,82 @@ fn no_agent_mode_inherits_raw_output_and_exit_status() {
         "ERROR: RAW_SECRET synthetic compiler failure\n"
     );
     fixture.assert_ephemeral_storage_removed();
+}
+
+fn agent(fixture: &Fixture, arguments: &[&str]) -> Output {
+    fixture
+        .command()
+        .env("BAZEL_MCP_MODE", "agent")
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn informational_commands_print_bazel_stdout_unchanged() {
+    let fixture = Fixture::new();
+
+    let info = agent(&fixture, &["info", "bazel-testlogs"]);
+    assert_eq!(info.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(info.stdout).unwrap(),
+        "/output/base/bazel-testlogs\n"
+    );
+    assert_eq!(
+        String::from_utf8(info.stderr).unwrap(),
+        "INFO: Invocation ID: synthetic\n"
+    );
+
+    let version = agent(&fixture, &["version"]);
+    assert_eq!(version.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap(),
+        "Build label: 9.1.0\n"
+    );
+
+    let dash_version = agent(&fixture, &["--version"]);
+    assert_eq!(
+        String::from_utf8(dash_version.stdout).unwrap(),
+        "bazel 9.1.0\n"
+    );
+
+    let help = agent(&fixture, &["help"]);
+    assert_eq!(
+        String::from_utf8(help.stdout).unwrap(),
+        "Usage: bazel <command> <options> ...\n"
+    );
+    fixture.assert_ephemeral_storage_removed();
+}
+
+#[test]
+fn unrecognized_commands_pass_through_with_a_one_line_note() {
+    let fixture = Fixture::new();
+    let output = agent(&fixture, &["lint", "//pkg:all", "--fix=false"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "LINT_STDOUT lint //pkg:all --fix=false\n"
+    );
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "bazel-mcp: no configured Bazel command in argv; running Bazel unfiltered\nLINT_STDERR\n"
+    );
+    fixture.assert_ephemeral_storage_removed();
+}
+
+#[test]
+fn denied_commands_are_not_passed_through() {
+    let fixture = Fixture::new();
+    let output = agent(&fixture, &["clean", "--expunge"]);
+
+    assert_ne!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("denied by policy"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// Regression test for the Aspect route hanging behind a workspace
