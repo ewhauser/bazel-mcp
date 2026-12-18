@@ -130,6 +130,11 @@ or otherwise omitted detail instead produces a hint for an unfiltered rerun:
 bazel --no-agent-mode test //services/...
 ```
 
+`info`, `version`, and `help` print Bazel's own stdout unchanged, so command
+substitution such as `$(bazel info bazel-testlogs)` keeps working. A verb that
+is in neither `allowed_commands` nor `denied_commands` is passed to Bazel
+unfiltered after a one-line note on stderr.
+
 `--no-agent-mode` must be the first argument. It executes the resolved real
 Bazel with inherited standard input, output, and error streams. Configure
 `bazel_executable` when the shim would otherwise be the only `bazel` on `PATH`;
