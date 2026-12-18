@@ -77,6 +77,38 @@ struct RunResult {
     rerun_hint: Option<&'static str>,
 }
 
+const RERUN_HINT: &str = "rerun with --no-agent-mode for unfiltered Bazel output";
+
+/// Drops fields that carry no information from an ephemeral CLI result.
+///
+/// The CLI envelope is read once and then carried in the agent's context, so
+/// default values cost tokens without telling the agent anything: `null`
+/// scalars, `false` booleans, empty arrays, all-zero count blocks, and
+/// `query_result_count` outside the query family. The retained MCP result
+/// keeps its fixed shape.
+fn sparse_cli_value(result: &RunResult) -> Result<serde_json::Value, String> {
+    let mut value = serde_json::to_value(result).map_err(|error| error.to_string())?;
+    let Some(fields) = value.as_object_mut() else {
+        return Ok(value);
+    };
+    if !matches!(result.command.as_str(), "query" | "cquery" | "aquery") {
+        fields.remove("query_result_count");
+    }
+    fields.retain(|_, field| !is_default_field(field));
+    Ok(value)
+}
+
+fn is_default_field(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => true,
+        serde_json::Value::Array(items) => items.is_empty(),
+        serde_json::Value::Object(counts) => counts
+            .values()
+            .all(|count| count.as_u64().is_some_and(|count| count == 0)),
+        _ => false,
+    }
+}
+
 impl ResultEncoder {
     #[must_use]
     pub(crate) const fn new(encoding: ResultEncoding) -> Self {
@@ -176,6 +208,12 @@ impl RunResultBuilder {
             || !summary.targets.is_empty()
             || !summary.tests.is_empty()
             || summary.inspect_hint.is_some();
+        // A retained query points at `bazel.inspect` for the remaining rows. An
+        // ephemeral one cannot, so a partial sample is reported as truncation.
+        let sampled = !retained
+            && summary
+                .query_result_count
+                .is_some_and(|count| count > summary.query_sample.len() as u64);
         let mut result = RunResult {
             invocation_id: record.request.id.to_string(),
             state: record.state,
@@ -189,7 +227,7 @@ impl RunResultBuilder {
             query_result_count: summary.query_result_count,
             query_sample: summary.query_sample.clone(),
             run: record.run.clone(),
-            truncated: summary.truncated,
+            truncated: summary.truncated || sampled,
             inspect_hint: if retained { summary.inspect_hint } else { None },
             available_views: if retained {
                 AvailableViews::follow_up()
@@ -197,12 +235,19 @@ impl RunResultBuilder {
                 AvailableViews::none()
             },
             more_available: retained && follow_up_available,
-            rerun_hint: (!retained && follow_up_available)
-                .then_some("rerun with --no-agent-mode for unfiltered Bazel output"),
+            // An ephemeral result has nothing to inspect later, so the hint is
+            // worth its tokens only when detail was really lost or the
+            // invocation did not succeed.
+            rerun_hint: (!retained && (summary.truncated || sampled || !summary.success))
+                .then_some(RERUN_HINT),
         };
         let limit = result_byte_limit(summary.success, retained);
         loop {
-            let mut encoded = self.encoder.encode(&result)?;
+            let mut encoded = if retained {
+                self.encoder.encode(&result)?
+            } else {
+                self.encoder.encode_value(sparse_cli_value(&result)?)?
+            };
             if encoded.visible_bytes <= limit {
                 if tool_error {
                     encoded.result.is_error = Some(true);
@@ -212,7 +257,7 @@ impl RunResultBuilder {
             result.truncated = true;
             result.more_available = retained;
             if !retained {
-                result.rerun_hint = Some("rerun with --no-agent-mode for unfiltered Bazel output");
+                result.rerun_hint = Some(RERUN_HINT);
             }
             if result
                 .run
@@ -347,13 +392,193 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
 
         assert_eq!(value["truncated"], true);
-        assert_eq!(value["available_views"], serde_json::json!([]));
-        assert_eq!(value["more_available"], false);
+        assert!(value.get("available_views").is_none());
+        assert!(value.get("more_available").is_none());
         assert_eq!(
             value["rerun_hint"],
             "rerun with --no-agent-mode for unfiltered Bazel output"
         );
         assert!(text.len() <= 8 * 1024);
+    }
+
+    fn completed_record(command: BazelCommand, summary: InvocationSummary) -> InvocationRecord {
+        let mut record = InvocationRecord::queued(InvocationRequest::new(
+            PathBuf::from("/workspace"),
+            command,
+            vec!["//:target".to_owned()],
+        ));
+        record.state = if summary.success {
+            InvocationState::Succeeded
+        } else {
+            InvocationState::Failed
+        };
+        record.termination = Some(Termination::Exit {
+            code: i32::from(!summary.success),
+        });
+        record.summary = Some(summary);
+        record
+    }
+
+    #[test]
+    fn ephemeral_results_omit_default_valued_fields_in_json_and_toon() {
+        let record = completed_record(
+            BazelCommand::Build,
+            InvocationSummary {
+                success: true,
+                headline: "Build succeeded".to_owned(),
+                ..InvocationSummary::default()
+            },
+        );
+
+        let text = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Text))
+            .build_cli(&record)
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut keys = value.as_object().unwrap().keys().collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "command",
+                "duration_ms",
+                "exit_code",
+                "headline",
+                "invocation_id",
+                "state"
+            ]
+        );
+
+        let toon = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Toon))
+            .build_cli(&record)
+            .unwrap();
+        for omitted in [
+            "targets",
+            "tests",
+            "diagnostics",
+            "query_result_count",
+            "truncated",
+            "available_views",
+            "more_available",
+            "rerun_hint",
+        ] {
+            assert!(!toon.contains(omitted), "{omitted} in {toon}");
+        }
+        assert!(toon.contains("headline: Build succeeded"), "{toon}");
+    }
+
+    #[test]
+    fn ephemeral_results_keep_informative_counts_and_query_totals() {
+        let mut summary = InvocationSummary {
+            success: true,
+            headline: "1 test passed".to_owned(),
+            ..InvocationSummary::default()
+        };
+        summary.target_counts.requested = 1;
+        summary.target_counts.succeeded = 1;
+        summary.test_counts.passed = 1;
+        let text = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Text))
+            .build_cli(&completed_record(BazelCommand::Test, summary))
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["targets"]["failed"], 0);
+        assert_eq!(value["tests"]["passed"], 1);
+        assert!(value.get("rerun_hint").is_none());
+        assert!(value.get("query_result_count").is_none());
+
+        let query = InvocationSummary {
+            success: true,
+            headline: "Query returned no results".to_owned(),
+            query_result_count: Some(0),
+            ..InvocationSummary::default()
+        };
+        let text = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Text))
+            .build_cli(&completed_record(BazelCommand::Query, query.clone()))
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["query_result_count"], 0);
+
+        let text = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Text))
+            .build_cli(&completed_record(BazelCommand::Build, query))
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(value.get("query_result_count").is_none());
+    }
+
+    #[test]
+    fn ephemeral_rerun_hint_requires_truncation_or_failure() {
+        let hint = "rerun with --no-agent-mode for unfiltered Bazel output";
+        let build = |summary| {
+            let text = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Text))
+                .build_cli(&completed_record(BazelCommand::Build, summary))
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+
+        let failed = build(InvocationSummary {
+            headline: "Build failed".to_owned(),
+            ..InvocationSummary::default()
+        });
+        assert_eq!(failed["rerun_hint"], hint);
+
+        let truncated = build(InvocationSummary {
+            success: true,
+            truncated: true,
+            headline: "Build succeeded".to_owned(),
+            ..InvocationSummary::default()
+        });
+        assert_eq!(truncated["rerun_hint"], hint);
+        assert_eq!(truncated["truncated"], true);
+    }
+
+    #[test]
+    fn ephemeral_query_with_unseen_rows_is_truncated_and_offers_a_rerun() {
+        let query = |rows: u64| {
+            let summary = InvocationSummary {
+                success: true,
+                headline: format!("Bazel query returned {rows} rows"),
+                query_result_count: Some(rows),
+                query_sample: vec![bazel_mcp_types::QueryRow {
+                    ordinal: 0,
+                    value: "//pkg:first".to_owned(),
+                }],
+                ..InvocationSummary::default()
+            };
+            let text = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Text))
+                .build_cli(&completed_record(BazelCommand::Query, summary))
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+
+        let partial = query(4);
+        assert_eq!(partial["truncated"], true);
+        assert!(partial.get("rerun_hint").is_some());
+
+        let complete = query(1);
+        assert!(complete.get("truncated").is_none());
+        assert!(complete.get("rerun_hint").is_none());
+    }
+
+    #[test]
+    fn retained_results_keep_the_fixed_envelope() {
+        let record = completed_record(
+            BazelCommand::Build,
+            InvocationSummary {
+                success: true,
+                headline: "Build succeeded".to_owned(),
+                ..InvocationSummary::default()
+            },
+        );
+        let encoded = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Structured))
+            .build(ExecutionResult::new(&record, false))
+            .unwrap();
+        let value = encoded.result.structured_content.unwrap();
+
+        assert_eq!(value["targets"]["requested"], 0);
+        assert_eq!(value["tests"]["passed"], 0);
+        assert_eq!(value["diagnostics"], serde_json::json!([]));
+        assert_eq!(value["query_result_count"], serde_json::Value::Null);
+        assert_eq!(value["truncated"], false);
+        assert_eq!(value["more_available"], false);
     }
 
     #[test]

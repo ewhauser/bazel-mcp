@@ -395,7 +395,11 @@ set, or the invocation begins with `bazel-mcp passthrough --`.
 - The final bounded result is written to stdout and the CLI exits with Bazel's
   exit code. Non-Bazel wrapper failures use exit code 2.
 - An ephemeral result MUST NOT advertise inspection views or an inspect hint.
-  When omitted evidence exists, it provides a bounded rerun hint instead.
+  It provides a rerun hint only when the result was truncated or the
+  invocation did not succeed.
+- An ephemeral result omits default-valued fields: all-zero `targets` and
+  `tests` blocks, empty arrays, `null` scalars, `false` booleans, and
+  `query_result_count` for non-query commands.
 - A leading `--no-agent-mode` removes the wrapper flag and invokes the resolved
   real Bazel with inherited stdio and the remaining argv. This bypass is
   explicit and does not apply agent-mode command or presentation policy.
