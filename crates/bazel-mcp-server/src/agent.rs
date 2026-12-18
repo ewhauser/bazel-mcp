@@ -8,8 +8,8 @@ use std::{
     process::{ExitCode, ExitStatus, Stdio},
 };
 
-use anyhow::{Context, bail};
-use bazel_mcp_policy::{PolicyConfig, resolve_bazel_executable_excluding};
+use anyhow::Context;
+use bazel_mcp_policy::{PolicyConfig, resolve_bazel_executable_excluding, validate_command};
 use bazel_mcp_runner::{InvocationService, RunnerConfig};
 use bazel_mcp_store::Store;
 use bazel_mcp_types::{BazelCommand, InvocationRecord, InvocationRequest, Termination};
@@ -24,6 +24,8 @@ use crate::{
 
 const AGENT_MODE_ENV: &str = "BAZEL_MCP_MODE";
 const NO_AGENT_MODE: &str = "--no-agent-mode";
+const UNRECOGNIZED_COMMAND_NOTE: &str =
+    "bazel-mcp: no configured Bazel command in argv; running Bazel unfiltered";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LaunchMode {
@@ -120,13 +122,21 @@ async fn run_agent_inner(mut arguments: Vec<OsString>) -> anyhow::Result<AgentRe
         return run_unfiltered(&bazel_executable, &launch_directory, &arguments).await;
     }
 
+    let parsed = match parse_bazel_arguments(&arguments, &policy)? {
+        AgentInvocation::Filtered(parsed) => parsed,
+        AgentInvocation::Unfiltered(reason) => {
+            if reason == UnfilteredReason::UnrecognizedCommand {
+                eprintln!("{UNRECOGNIZED_COMMAND_NOTE}");
+            }
+            return run_unfiltered(&bazel_executable, &launch_directory, &arguments).await;
+        }
+    };
     let workspace = workspace.ok_or_else(|| {
         anyhow::anyhow!(
             "could not find MODULE.bazel, WORKSPACE.bazel, or WORKSPACE in {} or its ancestors",
             launch_directory.display()
         )
     })?;
-    let parsed = parse_bazel_arguments(&arguments, &policy)?;
     let scratch = Builder::new()
         .prefix("bazel-mcp-agent-")
         .tempdir()
@@ -174,6 +184,34 @@ fn agent_cli() -> Cli {
     }
 }
 
+/// How agent mode presents one Bazel-shaped argv.
+#[derive(Debug)]
+enum AgentInvocation {
+    /// Capture through the runner and print the bounded result.
+    Filtered(ParsedBazelArguments),
+    /// Execute the real Bazel with the original argv and inherited stdio.
+    Unfiltered(UnfilteredReason),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UnfilteredReason {
+    /// `info`, `version`, and `help` print small values that scripts consume
+    /// verbatim, for example `$(bazel info bazel-testlogs)`.
+    InformationalValue,
+    /// No argument names an allowed or denied command, so the verb belongs to
+    /// a launcher or extension that agent mode cannot interpret.
+    UnrecognizedCommand,
+}
+
+/// Whether an allowed command's stdout is the value the caller asked for.
+fn prints_informational_value(command: &BazelCommand, policy: &PolicyConfig) -> bool {
+    matches!(
+        command,
+        BazelCommand::Info | BazelCommand::Version | BazelCommand::Help
+    ) && validate_command(policy, command).is_ok()
+}
+
+#[derive(Debug)]
 struct ParsedBazelArguments {
     startup_arguments: Vec<String>,
     command: BazelCommand,
@@ -185,28 +223,31 @@ struct ParsedBazelArguments {
 fn parse_bazel_arguments(
     arguments: &[OsString],
     policy: &PolicyConfig,
-) -> anyhow::Result<ParsedBazelArguments> {
-    if arguments.is_empty() {
-        return Ok(ParsedBazelArguments {
+) -> anyhow::Result<AgentInvocation> {
+    let commandless = if arguments.is_empty() {
+        Some(BazelCommand::Help)
+    } else if arguments.len() == 1 {
+        match arguments[0].to_str() {
+            Some("--version") => Some(BazelCommand::Version),
+            Some("--help") => Some(BazelCommand::Help),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some(command) = commandless {
+        if prints_informational_value(&command, policy) {
+            return Ok(AgentInvocation::Unfiltered(
+                UnfilteredReason::InformationalValue,
+            ));
+        }
+        return Ok(AgentInvocation::Filtered(ParsedBazelArguments {
             startup_arguments: Vec::new(),
-            command: BazelCommand::Help,
+            command,
             arguments: Vec::new(),
             target: None,
             program_arguments: Vec::new(),
-        });
-    }
-    if arguments.len() == 1 && matches!(arguments[0].to_str(), Some("--version" | "--help")) {
-        return Ok(ParsedBazelArguments {
-            startup_arguments: Vec::new(),
-            command: if arguments[0] == "--version" {
-                BazelCommand::Version
-            } else {
-                BazelCommand::Help
-            },
-            arguments: Vec::new(),
-            target: None,
-            program_arguments: Vec::new(),
-        });
+        }));
     }
 
     let command_names = policy
@@ -220,10 +261,22 @@ fn parse_bazel_arguments(
             .is_some_and(|argument| command_names.contains(argument))
     });
     let Some(command_index) = command_index else {
-        bail!(
-            "could not identify a configured Bazel command in argv; use --no-agent-mode for unsupported Bazel syntax"
-        );
+        return Ok(AgentInvocation::Unfiltered(
+            UnfilteredReason::UnrecognizedCommand,
+        ));
     };
+    if let Some(command) = arguments[command_index].to_str()
+        && prints_informational_value(
+            &command
+                .parse::<BazelCommand>()
+                .expect("BazelCommand parsing is infallible"),
+            policy,
+        )
+    {
+        return Ok(AgentInvocation::Unfiltered(
+            UnfilteredReason::InformationalValue,
+        ));
+    }
     let strings = arguments
         .iter()
         .map(|argument| {
@@ -255,13 +308,13 @@ fn parse_bazel_arguments(
             target = Some(command_arguments.remove(target_index));
         }
     }
-    Ok(ParsedBazelArguments {
+    Ok(AgentInvocation::Filtered(ParsedBazelArguments {
         startup_arguments: strings[..command_index].to_vec(),
         command,
         arguments: command_arguments,
         target,
         program_arguments,
-    })
+    }))
 }
 
 fn discover_workspace(start: &Path) -> Option<PathBuf> {
@@ -341,6 +394,20 @@ mod tests {
         arguments.iter().map(OsString::from).collect()
     }
 
+    fn filtered(arguments: &[&str], policy: &PolicyConfig) -> ParsedBazelArguments {
+        match parse_bazel_arguments(&os(arguments), policy).unwrap() {
+            AgentInvocation::Filtered(parsed) => parsed,
+            AgentInvocation::Unfiltered(reason) => panic!("unexpectedly unfiltered: {reason:?}"),
+        }
+    }
+
+    fn unfiltered(arguments: &[&str], policy: &PolicyConfig) -> UnfilteredReason {
+        match parse_bazel_arguments(&os(arguments), policy).unwrap() {
+            AgentInvocation::Unfiltered(reason) => reason,
+            AgentInvocation::Filtered(parsed) => panic!("unexpectedly filtered: {parsed:?}"),
+        }
+    }
+
     #[test]
     fn detects_each_agent_mode_entrypoint() {
         assert_eq!(
@@ -373,17 +440,16 @@ mod tests {
 
     #[test]
     fn parses_startup_arguments_around_a_configured_command() {
-        let parsed = parse_bazel_arguments(
-            &os(&[
+        let parsed = filtered(
+            &[
                 "--output_base",
                 "/tmp/output",
                 "test",
                 "//pkg:all",
                 "--test_filter=one",
-            ]),
+            ],
             &PolicyConfig::default(),
-        )
-        .unwrap();
+        );
 
         assert_eq!(parsed.startup_arguments, ["--output_base", "/tmp/output"]);
         assert_eq!(parsed.command, BazelCommand::Test);
@@ -397,18 +463,17 @@ mod tests {
         let mut policy = PolicyConfig::default();
         policy.allowed_commands.insert("run".to_owned());
         policy.denied_commands.remove("run");
-        let parsed = parse_bazel_arguments(
-            &os(&[
+        let parsed = filtered(
+            &[
                 "run",
                 "--config=dev",
                 "//cmd:example",
                 "--",
                 "--token=secret",
                 "input.txt",
-            ]),
+            ],
             &policy,
-        )
-        .unwrap();
+        );
 
         assert_eq!(parsed.command, BazelCommand::Run);
         assert_eq!(parsed.arguments, ["--config=dev"]);
@@ -417,13 +482,59 @@ mod tests {
     }
 
     #[test]
-    fn translates_common_commandless_forms() {
-        let empty = parse_bazel_arguments(&[], &PolicyConfig::default()).unwrap();
-        assert_eq!(empty.command, BazelCommand::Help);
-        let version = parse_bazel_arguments(&os(&["--version"]), &PolicyConfig::default()).unwrap();
-        assert_eq!(version.command, BazelCommand::Version);
-        let help = parse_bazel_arguments(&os(&["--help"]), &PolicyConfig::default()).unwrap();
-        assert_eq!(help.command, BazelCommand::Help);
+    fn informational_commands_print_bazel_output_unfiltered() {
+        let policy = PolicyConfig::default();
+        for arguments in [
+            &[][..],
+            &["--version"],
+            &["--help"],
+            &["info", "bazel-testlogs"],
+            &["--output_base", "/tmp/output", "info", "execution_root"],
+            &["version"],
+            &["help", "build"],
+        ] {
+            assert_eq!(
+                unfiltered(arguments, &policy),
+                UnfilteredReason::InformationalValue,
+                "{arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn informational_commands_outside_the_allowlist_stay_under_command_policy() {
+        let mut policy = PolicyConfig::default();
+        policy.allowed_commands.remove("info");
+        policy.denied_commands.insert("info".to_owned());
+        policy.allowed_commands.remove("version");
+        policy.denied_commands.insert("version".to_owned());
+
+        assert_eq!(
+            filtered(&["info", "bazel-bin"], &policy).command,
+            BazelCommand::Info
+        );
+        assert_eq!(
+            filtered(&["--version"], &policy).command,
+            BazelCommand::Version
+        );
+    }
+
+    #[test]
+    fn unrecognized_commands_pass_through_to_bazel() {
+        let policy = PolicyConfig::default();
+        assert_eq!(
+            unfiltered(&["lint", "//..."], &policy),
+            UnfilteredReason::UnrecognizedCommand
+        );
+        assert_eq!(
+            unfiltered(&["--nohome_rc", "format"], &policy),
+            UnfilteredReason::UnrecognizedCommand
+        );
+        // An explicitly denied verb is recognized and stays under policy.
+        assert_eq!(
+            filtered(&["clean", "--expunge"], &policy).command,
+            BazelCommand::Clean
+        );
     }
 
     #[test]

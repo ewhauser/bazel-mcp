@@ -92,6 +92,11 @@ When `aspect.executable` is omitted, the server resolves `aspect` from its
 `PATH`. The underlying Bazel executable still follows the normal discovery
 rules and is passed to Aspect through `BAZEL_REAL`; commands not listed in
 `aspect.commands` continue to invoke Bazel directly.
+When discovery selects the workspace `tools/bazel` wrapper, Aspect instead
+receives the first `bazelisk` or `bazel` on `PATH` that is not that wrapper.
+`BAZEL_REAL` is Bazelisk's name for the real Bazel, and a wrapper that receives
+itself there forwards to itself forever. Bazelisk still applies the wrapper to
+Aspect's nested Bazel invocations.
 The `run` command cannot be routed through Aspect CLI; its privacy controls
 require the direct Bazel driver.
 
@@ -369,6 +374,21 @@ private temporary filesystem store that is deleted before exit. Consequently
 `available_views` is empty, `inspect_hint` is omitted, and a truncated result
 or other normally inspectable detail produces a `rerun_hint` instead of
 promising retained evidence.
+
+Two kinds of invocation are not captured and run the resolved real Bazel with
+the original argv and inherited standard streams:
+
+- `info`, `version`, and `help` (including a bare `bazel`, `--version`, and
+  `--help`), when the command policy allows them. Their stdout is the value
+  the caller asked for, so `$(bazel info bazel-testlogs)` works unchanged.
+- Argv in which no argument names a command from `allowed_commands` or
+  `denied_commands`, such as an Aspect `lint` task that is not configured.
+  The wrapper writes the one-line note `bazel-mcp: no configured Bazel command
+  in argv; running Bazel unfiltered` to stderr first.
+
+To have agent mode refuse a verb instead of passing it through, list it in
+`denied_commands`. To get a bounded result for it, add it to
+`allowed_commands` and, for Aspect tasks, to `[aspect].commands`.
 
 Put `--no-agent-mode` first to bypass capture and filtering:
 

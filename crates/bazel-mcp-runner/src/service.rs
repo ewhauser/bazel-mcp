@@ -9,9 +9,9 @@ use std::{
 use bazel_mcp_bes::{BesError, BesServer};
 use bazel_mcp_policy::{
     PolicyConfig, PolicyError, Redactor, effective_output_base, filtered_environment,
-    resolve_aspect_executable, resolve_bazel_executable, validate_arguments,
-    validate_aspect_arguments, validate_command, validate_query_arguments, validate_run_arguments,
-    validate_workspace,
+    resolve_aspect_bazel_executable, resolve_aspect_executable, resolve_bazel_executable,
+    validate_arguments, validate_aspect_arguments, validate_command, validate_query_arguments,
+    validate_run_arguments, validate_workspace,
 };
 use bazel_mcp_reducer::{
     RawStarlarkConfig, ReducerPipeline, StarlarkReducerConfig, load_starlark_reducers,
@@ -739,7 +739,7 @@ impl InvocationService {
         let driver = if uses_aspect {
             ExecutionDriver::Aspect {
                 executable: resolve_aspect_executable(self.config.aspect.executable.as_deref())?,
-                bazel_executable,
+                bazel_executable: resolve_aspect_bazel_executable(&workspace, &self.config.policy)?,
             }
         } else {
             ExecutionDriver::Bazel {
