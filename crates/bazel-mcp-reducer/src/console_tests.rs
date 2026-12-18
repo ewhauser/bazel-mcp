@@ -28,10 +28,10 @@ pub struct ConsoleTestTarget {
     pub attempts: u32,
     pub duration_ms: Option<u64>,
     /// Detail from the event line, such as `Exit 1`.
-    pub detail: Option<String>,
+    detail: Option<String>,
     pub log_path: Option<String>,
     /// Tail of the last `Test output for` block printed for the target.
-    pub output_tail: Vec<String>,
+    output_tail: Vec<String>,
     saw_failure_event: bool,
     saw_flaky_event: bool,
 }
@@ -64,18 +64,6 @@ pub struct ConsoleTestFooter {
     pub failed: usize,
     pub failed_to_build: usize,
     pub skipped: usize,
-}
-
-impl ConsoleTestFooter {
-    /// Every test target passed and the footer reported nothing else.
-    #[must_use]
-    pub const fn all_passed(&self) -> bool {
-        self.total > 0
-            && self.passed == self.total
-            && self.failed == 0
-            && self.failed_to_build == 0
-            && self.skipped == 0
-    }
 }
 
 /// Test outcomes recovered from the console, ordered by label.
@@ -429,15 +417,23 @@ mod tests {
 
     #[test]
     fn parses_passing_and_failing_footers() {
-        assert!(
-            parse_footer("INFO: Executed 0 out of 2 tests: 2 tests pass.")
-                .unwrap()
-                .all_passed()
+        assert_eq!(
+            parse_footer("INFO: Executed 0 out of 2 tests: 2 tests pass."),
+            Some(ConsoleTestFooter {
+                executed: 0,
+                total: 2,
+                passed: 2,
+                ..ConsoleTestFooter::default()
+            })
         );
-        assert!(
-            parse_footer("Executed 1 out of 1 test: 1 test passes.")
-                .unwrap()
-                .all_passed()
+        assert_eq!(
+            parse_footer("Executed 1 out of 1 test: 1 test passes."),
+            Some(ConsoleTestFooter {
+                executed: 1,
+                total: 1,
+                passed: 1,
+                ..ConsoleTestFooter::default()
+            })
         );
         assert_eq!(
             parse_footer("Executed 2 out of 2 tests: 1 test passes and 1 fails remotely."),
