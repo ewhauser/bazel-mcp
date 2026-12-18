@@ -110,6 +110,48 @@ impl Default for RawRunnerConfig {
     }
 }
 
+/// Bounds on the evidence copied into an invocation's first result.
+///
+/// A retained invocation keeps tight bounds because the rest stays available
+/// through `bazel.inspect`. An ephemeral invocation has no later view, so its
+/// first result has to carry enough to answer the request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SummaryBounds {
+    /// Maximum query rows copied into the summary sample.
+    pub query_sample_rows: u32,
+    /// Approximate encoded bytes the query sample may occupy.
+    pub query_sample_bytes: usize,
+    /// Maximum lines kept from the tail of a launched program's output.
+    pub run_excerpt_lines: usize,
+    /// Maximum bytes kept from the tail of a launched program's output.
+    pub run_excerpt_bytes: usize,
+}
+
+impl SummaryBounds {
+    /// Bounds for invocations whose evidence can be inspected later.
+    const RETAINED: Self = Self {
+        query_sample_rows: 3,
+        query_sample_bytes: usize::MAX,
+        run_excerpt_lines: 8,
+        run_excerpt_bytes: usize::MAX,
+    };
+
+    /// Bounds for invocations whose store is deleted with the process.
+    pub const EPHEMERAL: Self = Self {
+        // One store page; the byte budget ends the sample first for long rows.
+        query_sample_rows: 100,
+        query_sample_bytes: 6 * 1024,
+        run_excerpt_lines: 40,
+        run_excerpt_bytes: 4 * 1024,
+    };
+}
+
+impl Default for SummaryBounds {
+    fn default() -> Self {
+        Self::RETAINED
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RunnerConfig {
     pub policy: PolicyConfig,
@@ -129,6 +171,7 @@ pub struct RunnerConfig {
     pub bep_transport: BepTransport,
     pub aspect: AspectConfig,
     pub starlark_reducers: StarlarkReducerConfig,
+    pub summary_bounds: SummaryBounds,
 }
 
 impl Default for RunnerConfig {
@@ -151,6 +194,7 @@ impl Default for RunnerConfig {
             bep_transport: BepTransport::Tail,
             aspect: AspectConfig::default(),
             starlark_reducers: StarlarkReducerConfig::default(),
+            summary_bounds: SummaryBounds::default(),
         }
     }
 }
@@ -261,6 +305,7 @@ impl TryFrom<(RawRunnerConfig, PolicyConfig)> for RunnerConfig {
             bep_transport: raw.bep_transport,
             aspect,
             starlark_reducers,
+            summary_bounds: SummaryBounds::default(),
         };
         config.validate()?;
         Ok(config)

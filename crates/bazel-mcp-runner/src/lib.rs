@@ -11,6 +11,7 @@ mod output_base_lock;
 mod path_args;
 mod scheduler;
 mod service;
+mod summary_evidence;
 mod test_evidence;
 mod version;
 
@@ -22,5 +23,5 @@ pub use inspection::InspectRequest;
 pub use service::RunnerTestSupport;
 pub use service::{
     BepTransport, CancelResult, InvocationProgress, InvocationService, RawRunnerConfig,
-    RunnerConfig, RunnerError,
+    RunnerConfig, RunnerError, SummaryBounds,
 };

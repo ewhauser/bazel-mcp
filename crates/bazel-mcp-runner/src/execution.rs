@@ -45,6 +45,7 @@ use crate::{
 
 #[cfg(unix)]
 use crate::service::RunnerConfig;
+use crate::summary_evidence::{program_output_lines, query_sample_within};
 
 /// Immutable inputs selected before Bazel is spawned.
 ///
@@ -784,21 +785,25 @@ impl InvocationService {
         let (query_row_count, query_sample) = if command_class == CommandClass::Query {
             let query_row_count = self.store.count_query_rows(queued.request.id).await?;
             let redactor = self.redactor.clone();
+            let bounds = self.config.summary_bounds;
             let page = self
                 .store
                 .page_query_rows_mapped_into(
                     queued.request.id,
                     None,
                     PageRequest {
-                        scan_limit: 3,
-                        ..PageRequest::new(None, 3)
+                        scan_limit: bounds.query_sample_rows,
+                        ..PageRequest::new(None, bounds.query_sample_rows)
                     },
                     move |value, output| {
                         redactor.redact_bounded_into(value, 4 * 1024, output);
                     },
                 )
                 .await?;
-            (query_row_count, page.items)
+            (
+                query_row_count,
+                query_sample_within(page.items, bounds.query_sample_bytes),
+            )
         } else {
             (0, Vec::new())
         };
@@ -1430,23 +1435,33 @@ impl InvocationService {
     }
 
     fn run_output_excerpt(&self, workspace: &Path, stdout: &[u8], stderr: &[u8]) -> Vec<String> {
+        let bounds = self.config.summary_bounds;
         let normalized_stdout = normalize_terminal_text(stdout);
-        let text = if normalized_stdout.trim().is_empty() {
-            normalize_terminal_text(stderr)
-        } else {
-            normalized_stdout
-        };
+        let normalized_stderr;
+        let mut program_lines = program_output_lines(&normalized_stdout);
+        if program_lines.is_empty() {
+            normalized_stderr = normalize_terminal_text(stderr);
+            program_lines = program_output_lines(&normalized_stderr);
+        }
         let workspace = workspace.to_string_lossy();
-        let mut lines = text
-            .lines()
-            .filter(|line| !line.trim().is_empty())
+        let mut remaining_bytes = bounds.run_excerpt_bytes;
+        let mut lines = Vec::new();
+        for line in program_lines
+            .into_iter()
             .rev()
-            .take(8)
-            .map(|line| {
-                self.redactor
-                    .redact_bounded(&line.replace(workspace.as_ref(), "<workspace>"), 512)
-            })
-            .collect::<Vec<_>>();
+            .take(bounds.run_excerpt_lines)
+        {
+            let line = self
+                .redactor
+                .redact_bounded(&line.replace(workspace.as_ref(), "<workspace>"), 512);
+            // The newest line is always kept so a launched program never
+            // reports an empty excerpt because of the byte budget alone.
+            if line.len() > remaining_bytes && !lines.is_empty() {
+                break;
+            }
+            remaining_bytes = remaining_bytes.saturating_sub(line.len());
+            lines.push(line);
+        }
         lines.reverse();
         lines
     }

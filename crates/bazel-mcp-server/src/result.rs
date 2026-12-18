@@ -241,7 +241,7 @@ impl RunResultBuilder {
             rerun_hint: (!retained && (summary.truncated || sampled || !summary.success))
                 .then_some(RERUN_HINT),
         };
-        let limit = if summary.success { 2 * 1024 } else { 8 * 1024 };
+        let limit = result_byte_limit(summary.success, retained);
         loop {
             let mut encoded = if retained {
                 self.encoder.encode(&result)?
@@ -286,6 +286,19 @@ impl RunResultBuilder {
             .as_ref()
             .ok_or_else(|| "encoded result has no CLI representation".to_owned())
             .and_then(|value| serde_json::to_string(value).map_err(|error| error.to_string()))
+    }
+}
+
+/// Hard model-visible byte limit for one `bazel.run` result.
+///
+/// A retained success stays small because the rest is one `bazel.inspect`
+/// away. An ephemeral result is the only view of its invocation, so a
+/// successful query or program run gets the same room as a failure.
+const fn result_byte_limit(success: bool, retained: bool) -> usize {
+    if success && retained {
+        2 * 1024
+    } else {
+        8 * 1024
     }
 }
 
@@ -341,7 +354,8 @@ mod tests {
 
     use bazel_mcp_types::{
         BazelCommand, InspectPayload, InspectResult, InspectView, InvocationRecord,
-        InvocationRequest, InvocationState, InvocationSummary, RunOutcome, RunSummary, Termination,
+        InvocationRequest, InvocationState, InvocationSummary, QueryRow, RunOutcome, RunSummary,
+        Termination,
     };
     use rmcp::model::ContentBlock;
 
@@ -565,6 +579,40 @@ mod tests {
         assert_eq!(value["query_result_count"], serde_json::Value::Null);
         assert_eq!(value["truncated"], false);
         assert_eq!(value["more_available"], false);
+    }
+
+    #[test]
+    fn ephemeral_success_keeps_a_query_sample_that_a_retained_result_would_shrink() {
+        let request = InvocationRequest::new(
+            PathBuf::from("/workspace"),
+            BazelCommand::Query,
+            vec!["//...".to_owned()],
+        );
+        let mut record = InvocationRecord::queued(request);
+        record.state = InvocationState::Succeeded;
+        record.termination = Some(Termination::Exit { code: 0 });
+        let query_sample = (0..120_u64)
+            .map(|ordinal| QueryRow {
+                ordinal,
+                value: format!("//some/package:target_{ordinal}"),
+            })
+            .collect::<Vec<_>>();
+        record.summary = Some(InvocationSummary {
+            success: true,
+            headline: "Bazel query returned 120 rows".to_owned(),
+            query_result_count: Some(120),
+            query_sample,
+            ..InvocationSummary::default()
+        });
+        let builder = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Text));
+
+        let cli = builder.build_cli(&record).unwrap();
+        let cli_value: serde_json::Value = serde_json::from_str(&cli).unwrap();
+        assert!(cli.len() <= 8 * 1024);
+        assert_eq!(cli_value["query_sample"].as_array().unwrap().len(), 120);
+
+        let retained = builder.build(ExecutionResult::new(&record, false)).unwrap();
+        assert!(retained.visible_bytes <= 2 * 1024);
     }
 
     #[test]
