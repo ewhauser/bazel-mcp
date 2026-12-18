@@ -371,9 +371,15 @@ The CLI discovers the nearest workspace ancestor, applies the configured
 command and argument policy, captures through the ordinary runner, prints the
 configured bounded result, and preserves Bazel's exit code. Capture uses a
 private temporary filesystem store that is deleted before exit. Consequently
-`available_views` is empty, `inspect_hint` is omitted, and a truncated result
-or other normally inspectable detail produces a `rerun_hint` instead of
-promising retained evidence.
+the result never advertises `available_views`, `more_available`, or an
+`inspect_hint`.
+
+The CLI result is sparse. Fields at their default value are omitted: `targets`
+and `tests` blocks whose counts are all zero, empty arrays, `null` scalars,
+`false` booleans, and `query_result_count` for commands outside the query
+family. A missing field therefore means zero, empty, or false. `rerun_hint` is
+printed only when the result was truncated or the invocation did not succeed.
+The `bazel.run` MCP result keeps its fixed shape.
 
 Two kinds of invocation are not captured and run the resolved real Bazel with
 the original argv and inherited standard streams:

@@ -123,8 +123,9 @@ Agent mode captures and reduces output through the same runner as `bazel.run`,
 prints the configured JSON or TOON representation, and exits with Bazel's exit
 code. Its raw output and BEP files live only in an invocation-scoped temporary
 directory that is removed before the command returns. Because there is no
-retained invocation, the result does not advertise `bazel.inspect`; truncated
-or otherwise omitted detail instead produces a hint for an unfiltered rerun:
+retained invocation, the result does not advertise `bazel.inspect`, and fields
+at their default value (zero counts, empty lists, `null`, `false`) are omitted.
+A truncated or failed result instead carries a hint for an unfiltered rerun:
 
 ```sh
 bazel --no-agent-mode test //services/...

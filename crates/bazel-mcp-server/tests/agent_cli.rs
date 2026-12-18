@@ -106,9 +106,17 @@ fn assert_filtered(output: &Output) {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["state"], "failed");
     assert_eq!(value["exit_code"], 7);
-    assert_eq!(value["available_views"], serde_json::json!([]));
-    assert_eq!(value["more_available"], false);
-    assert!(value.get("inspect_hint").is_none());
+    for omitted in [
+        "available_views",
+        "more_available",
+        "inspect_hint",
+        "targets",
+        "tests",
+        "query_result_count",
+        "truncated",
+    ] {
+        assert!(value.get(omitted).is_none(), "{omitted} should be omitted");
+    }
     assert_eq!(
         value["rerun_hint"],
         "rerun with --no-agent-mode for unfiltered Bazel output"
