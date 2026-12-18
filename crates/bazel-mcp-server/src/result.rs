@@ -208,6 +208,12 @@ impl RunResultBuilder {
             || !summary.targets.is_empty()
             || !summary.tests.is_empty()
             || summary.inspect_hint.is_some();
+        // A retained query points at `bazel.inspect` for the remaining rows. An
+        // ephemeral one cannot, so a partial sample is reported as truncation.
+        let sampled = !retained
+            && summary
+                .query_result_count
+                .is_some_and(|count| count > summary.query_sample.len() as u64);
         let mut result = RunResult {
             invocation_id: record.request.id.to_string(),
             state: record.state,
@@ -221,7 +227,7 @@ impl RunResultBuilder {
             query_result_count: summary.query_result_count,
             query_sample: summary.query_sample.clone(),
             run: record.run.clone(),
-            truncated: summary.truncated,
+            truncated: summary.truncated || sampled,
             inspect_hint: if retained { summary.inspect_hint } else { None },
             available_views: if retained {
                 AvailableViews::follow_up()
@@ -232,7 +238,7 @@ impl RunResultBuilder {
             // An ephemeral result has nothing to inspect later, so the hint is
             // worth its tokens only when detail was really lost or the
             // invocation did not succeed.
-            rerun_hint: (!retained && (summary.truncated || !summary.success))
+            rerun_hint: (!retained && (summary.truncated || sampled || !summary.success))
                 .then_some(RERUN_HINT),
         };
         let limit = if summary.success { 2 * 1024 } else { 8 * 1024 };
@@ -508,6 +514,34 @@ mod tests {
         });
         assert_eq!(truncated["rerun_hint"], hint);
         assert_eq!(truncated["truncated"], true);
+    }
+
+    #[test]
+    fn ephemeral_query_with_unseen_rows_is_truncated_and_offers_a_rerun() {
+        let query = |rows: u64| {
+            let summary = InvocationSummary {
+                success: true,
+                headline: format!("Bazel query returned {rows} rows"),
+                query_result_count: Some(rows),
+                query_sample: vec![bazel_mcp_types::QueryRow {
+                    ordinal: 0,
+                    value: "//pkg:first".to_owned(),
+                }],
+                ..InvocationSummary::default()
+            };
+            let text = RunResultBuilder::new(ResultEncoder::new(ResultEncoding::Text))
+                .build_cli(&completed_record(BazelCommand::Query, summary))
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+
+        let partial = query(4);
+        assert_eq!(partial["truncated"], true);
+        assert!(partial.get("rerun_hint").is_some());
+
+        let complete = query(1);
+        assert!(complete.get("truncated").is_none());
+        assert!(complete.get("rerun_hint").is_none());
     }
 
     #[test]
