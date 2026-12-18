@@ -380,3 +380,17 @@ The bypass invokes the resolved Bazel directly with inherited stdio and the
 original remaining arguments. It intentionally bypasses agent-mode command and
 flag policy. `BAZEL_MCP_LOG` optionally enables wrapper tracing in agent mode;
 the default emits warnings and errors only.
+
+Because nothing can be inspected after the command returns, the CLI result
+carries more evidence than the first `bazel.run` result does:
+
+| Evidence | `bazel.run` (retained) | Agent-mode CLI |
+| --- | --- | --- |
+| `query_sample` rows | 3 | up to 100, within about 6 KiB |
+| `run.output_excerpt` lines | last 8 | last 40, within 4 KiB |
+| Whole result, successful invocation | 2 KiB | 8 KiB |
+| Whole result, failed invocation | 8 KiB | 8 KiB |
+
+In both modes the `run` excerpt omits Bazel's own status lines (`INFO:`,
+`Loading:`, `Analyzing:`, and `[n / m]` progress) printed before the program
+starts, so the tail holds the program's output.

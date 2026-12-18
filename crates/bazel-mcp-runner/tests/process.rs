@@ -14,7 +14,7 @@ use bazel_mcp_bep::{encode_event_id, encode_frame};
 use bazel_mcp_policy::PolicyConfig;
 use bazel_mcp_runner::{
     BepTransport, InspectRequest, InspectView, InvocationProgress, InvocationService, RunnerConfig,
-    StarlarkReducerConfig,
+    StarlarkReducerConfig, SummaryBounds,
 };
 use bazel_mcp_store::Store;
 use bazel_mcp_types::{
@@ -2829,6 +2829,136 @@ async fn bes_transport_injects_the_loopback_backend_and_owns_upload_mode() {
         error,
         bazel_mcp_runner::RunnerError::BesUploadModeConflict
     ));
+}
+
+const RUN_WITH_BAZEL_STATUS_ON_STDOUT: &str = r#"case "$arg" in --build_event_binary_file=*) bep_path=${arg#*=} ;; esac
+done
+cp "$BEP_SOURCE" "$bep_path"
+printf 'Loading: 0 packages loaded\n'
+printf 'INFO: Analyzed target //cmd:example (0 packages loaded, 0 targets configured).\n'
+printf 'INFO: Found 1 target...\n'
+printf 'INFO: Elapsed time: 0.312s, Critical Path: 0.01s\n'
+printf 'INFO: 1 process: 1 internal.\n'
+printf 'INFO: Build completed successfully, 1 total action\n'
+printf 'INFO: Running command line: bazel-bin/cmd/example\n'
+i=1
+while [ "$i" -le 12 ]; do
+  printf 'program line %s\n' "$i"
+  i=$((i + 1))
+done
+"#;
+
+async fn run_with_bazel_status_on_stdout(bounds: Option<SummaryBounds>) -> Vec<String> {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    tokio::fs::create_dir(&workspace).await.unwrap();
+    let bep = root.path().join("run.bep");
+    tokio::fs::write(&bep, successful_run_build_bep(true))
+        .await
+        .unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"${{1:-}}\" = --version ]; then echo 'bazel 9.1.0'; exit 0; fi\nBEP_SOURCE='{}'\nfor arg in \"$@\"; do\n  {RUN_WITH_BAZEL_STATUS_ON_STDOUT}",
+        bep.display(),
+    );
+    let service = configured_service(&root, &workspace, &script, |config| {
+        config.policy.allowed_commands.insert("run".to_owned());
+        config.policy.denied_commands.remove("run");
+        if let Some(bounds) = bounds {
+            config.summary_bounds = bounds;
+        }
+    })
+    .await;
+    let mut request = InvocationRequest::new(workspace, BazelCommand::Run, Vec::new());
+    request.target = Some("//cmd:example".to_owned());
+
+    let record = service.run(request).await.unwrap();
+
+    assert_eq!(record.state, InvocationState::Succeeded);
+    record.run.unwrap().output_excerpt
+}
+
+#[tokio::test]
+async fn run_excerpt_drops_bazel_status_lines_and_keeps_the_retained_line_cap() {
+    let excerpt = run_with_bazel_status_on_stdout(None).await;
+
+    assert_eq!(
+        excerpt,
+        (5..=12)
+            .map(|line| format!("program line {line}"))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn ephemeral_run_excerpt_keeps_more_program_lines() {
+    let excerpt = run_with_bazel_status_on_stdout(Some(SummaryBounds::EPHEMERAL)).await;
+
+    assert_eq!(
+        excerpt,
+        (1..=12)
+            .map(|line| format!("program line {line}"))
+            .collect::<Vec<_>>()
+    );
+
+    let tight = run_with_bazel_status_on_stdout(Some(SummaryBounds {
+        run_excerpt_bytes: 2 * "program line 12".len(),
+        ..SummaryBounds::EPHEMERAL
+    }))
+    .await;
+    assert_eq!(tight, ["program line 11", "program line 12"]);
+}
+
+#[tokio::test]
+async fn ephemeral_query_sample_is_bounded_by_rows_and_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    tokio::fs::create_dir(&workspace).await.unwrap();
+    let script = "#!/bin/sh\nif [ \"${1:-}\" = --version ]; then echo 'bazel 9.1.0'; exit 0; fi\ni=1\nwhile [ \"$i\" -le 250 ]; do\n  printf '//pkg:target_%s\\n' \"$i\"\n  i=$((i + 1))\ndone\n";
+    let service = configured_service(&root, &workspace, script, |config| {
+        config.summary_bounds = SummaryBounds::EPHEMERAL;
+    })
+    .await;
+    let query = service
+        .run(InvocationRequest::new(
+            workspace.clone(),
+            BazelCommand::Query,
+            vec!["//...".into()],
+        ))
+        .await
+        .unwrap();
+    let summary = query.summary.unwrap();
+
+    assert_eq!(summary.query_result_count, Some(250));
+    assert_eq!(summary.query_sample.len(), 100);
+    assert_eq!(summary.query_sample[0].value, "//pkg:target_1");
+    assert_eq!(summary.query_sample[99].value, "//pkg:target_100");
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    tokio::fs::create_dir(&workspace).await.unwrap();
+    let service = configured_service(&root, &workspace, script, |config| {
+        config.summary_bounds = SummaryBounds {
+            query_sample_bytes: 400,
+            ..SummaryBounds::EPHEMERAL
+        };
+    })
+    .await;
+    let query = service
+        .run(InvocationRequest::new(
+            workspace,
+            BazelCommand::Query,
+            vec!["//...".into()],
+        ))
+        .await
+        .unwrap();
+    let summary = query.summary.unwrap();
+    assert_eq!(summary.query_result_count, Some(250));
+    let sampled = summary.query_sample.len();
+    assert!((5..20).contains(&sampled), "sampled {sampled} rows");
+    assert_eq!(
+        summary.query_sample[sampled - 1].value,
+        format!("//pkg:target_{sampled}")
+    );
 }
 
 #[tokio::test]

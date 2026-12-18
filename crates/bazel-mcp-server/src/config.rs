@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Context;
 use bazel_mcp_policy::PolicyConfig;
-use bazel_mcp_runner::RunnerConfig;
+use bazel_mcp_runner::{RunnerConfig, SummaryBounds};
 use clap::Parser;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
@@ -273,6 +273,9 @@ impl ValidatedServerConfig {
     ) -> Self {
         self.cache_root = cache_root;
         self.runner.policy.bazel_executable = Some(bazel_executable);
+        // The private store is deleted with the process, so nothing omitted
+        // from the first result can be inspected afterwards.
+        self.runner.summary_bounds = SummaryBounds::EPHEMERAL;
         self
     }
 

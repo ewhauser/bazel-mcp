@@ -395,6 +395,10 @@ set, or the invocation begins with `bazel-mcp passthrough --`.
   explicit and does not apply agent-mode command or presentation policy.
 - Executable discovery MUST reject the current shim to prevent recursive
   self-launch.
+- Because no evidence survives the process, an ephemeral result uses wider
+  first-result bounds than a retained one: up to 100 query rows within about
+  6 KiB, the last 40 program output lines within 4 KiB, and an 8 KiB hard
+  limit for successful as well as failed invocations.
 
 ## 9. Workspace and Bazel discovery
 
