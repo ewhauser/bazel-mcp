@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.2](https://github.com/ewhauser/bazel-mcp/compare/v0.7.1...v0.7.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* omit default-valued fields from agent-mode CLI results ([#166](https://github.com/ewhauser/bazel-mcp/issues/166)) ([9fbb08d](https://github.com/ewhauser/bazel-mcp/commit/9fbb08d0ee551e9d9e361f8007ab73268fd6e9f5))
+* print informational output and pass unknown verbs through in agent mode ([#167](https://github.com/ewhauser/bazel-mcp/issues/167)) ([a3ffc21](https://github.com/ewhauser/bazel-mcp/commit/a3ffc21d511088e512a316989987faf5375776eb))
+* **README:** fix brew command typo ([#150](https://github.com/ewhauser/bazel-mcp/issues/150)) ([b800210](https://github.com/ewhauser/bazel-mcp/commit/b800210f454953b3aa71eabc8756003fadfaf6f8))
+* recover failed test evidence from the console and list filtered test cases ([#170](https://github.com/ewhauser/bazel-mcp/issues/170)) ([820b20b](https://github.com/ewhauser/bazel-mcp/commit/820b20b32ff2ee4772706bf7042fb11d3e2198bf))
+* stop Aspect routes hanging behind a tools/bazel wrapper ([#168](https://github.com/ewhauser/bazel-mcp/issues/168)) ([2b197cf](https://github.com/ewhauser/bazel-mcp/commit/2b197cf71e9cc635f9fd8707888d50e36d0a35d8)), closes [#163](https://github.com/ewhauser/bazel-mcp/issues/163)
+* widen agent-mode CLI query and run evidence bounds ([#169](https://github.com/ewhauser/bazel-mcp/issues/169)) ([6ded946](https://github.com/ewhauser/bazel-mcp/commit/6ded946a7bc6e9644986f1ca2b5acdc172b1e58b))
+
 ## [0.7.1](https://github.com/ewhauser/bazel-mcp/compare/v0.7.0...v0.7.1) (2026-09-21)
 
 
