@@ -39,6 +39,48 @@ pub fn resolve_bazel_executable_excluding(
     Err(PolicyError::ExecutableNotFound(workspace.to_owned()))
 }
 
+/// Resolve the Bazel that Aspect CLI runs through `BAZEL_REAL`.
+///
+/// Normal discovery applies unless it selects the workspace `tools/bazel`
+/// wrapper. `BAZEL_REAL` is Bazelisk's name for the real Bazel, and a wrapper
+/// forwards to it without looking, so a wrapper named as its own `BAZEL_REAL`
+/// execs itself forever. In that case the launcher comes from `PATH` instead:
+/// Bazelisk re-enters the wrapper with a correct `BAZEL_REAL`, and a plain
+/// Bazel is what Bazelisk would have handed the wrapper anyway.
+pub fn resolve_aspect_bazel_executable(
+    workspace: &Path,
+    config: &PolicyConfig,
+) -> Result<PathBuf, PolicyError> {
+    let resolved = resolve_bazel_executable(workspace, config)?;
+    let wrapper = workspace.join("tools/bazel");
+    if !is_excluded(&resolved, Some(&wrapper)) {
+        return Ok(resolved);
+    }
+    let path = std::env::var_os("PATH");
+    let current_dir =
+        std::env::current_dir().map_err(|_| PolicyError::AspectBazelNotFound(wrapper.clone()))?;
+    // The server may itself be installed on PATH as the `bazel` agent shim.
+    let current_executable = std::env::current_exe().ok();
+    resolve_bazel_on_path_excluding(
+        path.as_deref(),
+        &current_dir,
+        &[Some(wrapper.as_path()), current_executable.as_deref()],
+    )
+    .ok_or(PolicyError::AspectBazelNotFound(wrapper))
+}
+
+fn resolve_bazel_on_path_excluding(
+    path: Option<&std::ffi::OsStr>,
+    current_dir: &Path,
+    excluded: &[Option<&Path>],
+) -> Option<PathBuf> {
+    ["bazelisk", "bazel"].into_iter().find_map(|name| {
+        which::which_in_all(name, path, current_dir)
+            .ok()?
+            .find(|candidate| !excluded.iter().any(|path| is_excluded(candidate, *path)))
+    })
+}
+
 /// Resolve the Aspect CLI launcher used for configured Aspect commands.
 ///
 /// Unlike Bazel discovery, Aspect does not use a workspace-local wrapper. An
@@ -108,6 +150,55 @@ mod tests {
         assert_eq!(executable(&wrapper), None);
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(executable(&wrapper), Some(wrapper));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aspect_never_receives_the_workspace_wrapper_as_the_real_bazel() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let bin = root.path().join("bin");
+        fs::create_dir_all(workspace.join("tools")).unwrap();
+        fs::create_dir(&bin).unwrap();
+        let wrapper = workspace.join("tools/bazel");
+        let shadow = workspace.join("tools/bazelisk");
+        let real = bin.join("bazel");
+        for path in [&wrapper, &shadow, &real] {
+            fs::write(path, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        // A non-wrapper executable is passed through untouched.
+        let explicit = PolicyConfig {
+            bazel_executable: Some(real.clone()),
+            ..PolicyConfig::default()
+        };
+        assert_eq!(
+            resolve_aspect_bazel_executable(&workspace, &explicit).unwrap(),
+            real
+        );
+
+        // The wrapper is skipped on PATH too, along with any other exclusion.
+        let search = std::env::join_paths([workspace.join("tools"), bin.clone()]).unwrap();
+        assert_eq!(
+            resolve_bazel_on_path_excluding(
+                Some(&search),
+                root.path(),
+                &[Some(&wrapper), Some(&shadow), None]
+            ),
+            Some(real)
+        );
+        let only_wrapper = std::env::join_paths([workspace.join("tools")]).unwrap();
+        assert_eq!(
+            resolve_bazel_on_path_excluding(
+                Some(&only_wrapper),
+                root.path(),
+                &[Some(&wrapper), Some(&shadow)]
+            ),
+            None
+        );
     }
 
     #[cfg(unix)]
