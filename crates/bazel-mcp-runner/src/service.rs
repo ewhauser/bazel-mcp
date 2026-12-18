@@ -129,7 +129,7 @@ pub struct SummaryBounds {
 
 impl SummaryBounds {
     /// Bounds for invocations whose evidence can be inspected later.
-    pub const RETAINED: Self = Self {
+    const RETAINED: Self = Self {
         query_sample_rows: 3,
         query_sample_bytes: usize::MAX,
         run_excerpt_lines: 8,
