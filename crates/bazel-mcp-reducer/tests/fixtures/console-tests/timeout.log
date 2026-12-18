@@ -1,0 +1,19 @@
+INFO: Analyzed 3 targets (0 packages loaded, 0 targets configured).
+TIMEOUT: //pkg:slow_test (Summary)
+      /home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/slow_test/test.log
+INFO: From Testing //pkg:slow_test:
+==================== Test output for //pkg:slow_test:
+waiting for server on :8080
+waiting for server on :8080
+-- Test timed out at 2026-12-18 10:15:02 UTC --
+================================================================================
+ERROR: /home/dev/src/pkg/BUILD.bazel:31:8: Compiling pkg/broken.go failed: (Exit 1): builder failed
+INFO: Found 3 test targets...
+INFO: Elapsed time: 61.870s, Critical Path: 60.11s
+INFO: Build completed, 1 test FAILED, 7 total actions
+//pkg:pass_test                                                          PASSED in 0.3s
+//pkg:broken_test                                                FAILED TO BUILD
+//pkg:slow_test                                                         TIMEOUT in 60.0s
+  /home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/slow_test/test.log
+
+Executed 2 out of 3 tests: 1 test passes, 1 fails to build and 1 fails locally.

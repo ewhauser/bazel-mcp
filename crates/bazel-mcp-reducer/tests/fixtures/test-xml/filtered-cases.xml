@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+	<testsuite errors="0" failures="1" skipped="1" tests="3" time="0.012" name="example.com/pkg">
+		<testcase classname="pkg" name="TestInvoiceTotal" time="0.004"></testcase>
+		<testcase classname="pkg" name="TestInvoiceRounding" time="0.006">
+			<failure message="Failed" type="">invoice_test.go:18: got 42; want 41</failure>
+		</testcase>
+		<testcase classname="pkg" name="TestInvoiceLegacy" time="0.000">
+			<skipped message="Skipped" type=""></skipped>
+		</testcase>
+	</testsuite>
+</testsuites>

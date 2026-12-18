@@ -1,0 +1,22 @@
+INFO: Analyzed 2 targets (0 packages loaded, 0 targets configured).
+FAIL: //pkg:fail_test (Exit 1) (see /home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/fail_test/test.log)
+INFO: From Testing //pkg:fail_test:
+==================== Test output for //pkg:fail_test:
+=== RUN   TestLoadConfig
+    config_test.go:21:
+        	Error Trace:	pkg/config_test.go:21
+        	Error:      	Received unexpected error:
+        	            	open config.yaml: no such file or directory
+        	Test:       	TestLoadConfig
+--- FAIL: TestLoadConfig (0.00s)
+FAIL
+================================================================================
+INFO: Found 2 test targets...
+INFO: Elapsed time: 1.204s, Critical Path: 0.91s
+INFO: 5 processes: 1 internal, 2 linux-sandbox, 2 remote.
+INFO: Build completed, 1 test FAILED, 5 total actions
+//pkg:pass_test                                                          PASSED in 0.3s
+//pkg:fail_test                                                          FAILED in 0.0s
+  /home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/fail_test/test.log
+
+Executed 2 out of 2 tests: 1 test passes and 1 fails remotely.

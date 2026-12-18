@@ -1,0 +1,47 @@
+{
+  "targets": [
+    {
+      "label": "//pkg:broken_test",
+      "status": null,
+      "failed_to_build": true,
+      "attempts": 1,
+      "duration_ms": null,
+      "log_path": null
+    },
+    {
+      "label": "//pkg:pass_test",
+      "status": "passed",
+      "failed_to_build": false,
+      "attempts": 1,
+      "duration_ms": 300,
+      "log_path": null
+    },
+    {
+      "label": "//pkg:slow_test",
+      "status": "timed_out",
+      "failed_to_build": false,
+      "attempts": 1,
+      "duration_ms": 60000,
+      "log_path": "/home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/slow_test/test.log"
+    }
+  ],
+  "footer": {
+    "executed": 2,
+    "total": 3,
+    "passed": 1,
+    "failed": 1,
+    "failed_to_build": 1,
+    "skipped": 0
+  },
+  "diagnostics": [
+    {
+      "severity": "error",
+      "category": "test",
+      "message": "Test timed out: //pkg:slow_test; log: /home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/slow_test/test.log\nwaiting for server on :8080\nwaiting for server on :8080\n-- Test timed out at 2026-12-18 10:15:02 UTC --",
+      "location": null,
+      "target": "//pkg:slow_test",
+      "action": null,
+      "repetition_count": 1
+    }
+  ]
+}

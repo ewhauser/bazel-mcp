@@ -16,7 +16,7 @@ use bazel_mcp_bes::CAPTURE_ID_HEADER;
 use bazel_mcp_policy::filtered_environment;
 use bazel_mcp_reducer::{
     BepAccumulator, Budget, REDUCER_API_VERSION, ReducerContext, RunBepOutcome,
-    StreamReductionOutput, finalize_diagnostics, normalize_terminal_text,
+    StreamReductionOutput, finalize_diagnostics, normalize_terminal_text, parse_console_tests,
 };
 use bazel_mcp_store::{InvocationCompletion, InvocationPaths, StoreError};
 use bazel_mcp_types::{
@@ -40,6 +40,7 @@ use crate::{
         BES_COMPLETION_GRACE, BepTransport, COMPLETE_BEP_LOG_LIMIT, FALLBACK_LOG_LIMIT,
         InvocationService, RunnerError, bounded_text,
     },
+    test_evidence::test_case_selector,
 };
 
 #[cfg(unix)]
@@ -991,8 +992,49 @@ impl InvocationService {
                 }
             }
         }
+        let is_test_command = matches!(
+            queued.request.command,
+            BazelCommand::Test | BazelCommand::Coverage
+        );
+        // BEP is authoritative. Without any BEP test result, recover targets,
+        // counters, and failure evidence from Bazel's console summary.
+        let console_tests = if is_test_command && summary.tests.is_empty() {
+            let console = parse_console_tests(&[
+                &normalize_terminal_text(&stderr),
+                &normalize_terminal_text(&stdout),
+            ]);
+            let outcome = self
+                .apply_console_tests(
+                    &queued.request.workspace,
+                    &console,
+                    &mut summary,
+                    &mut artifacts,
+                )
+                .await;
+            outcome.map(|outcome| (console, outcome))
+        } else {
+            None
+        };
         self.enrich_tests(paths, &queued.request.workspace, &mut summary, &artifacts)
             .await;
+        let case_selector = is_test_command
+            .then(|| {
+                test_case_selector(&queued.request.arguments)
+                    .or_else(|| canonical_arguments.as_deref().and_then(test_case_selector))
+            })
+            .flatten();
+        let targets_without_cases = match &case_selector {
+            Some(selector) => {
+                self.list_selected_test_cases(
+                    &queued.request.workspace,
+                    selector,
+                    &mut summary,
+                    &artifacts,
+                )
+                .await
+            }
+            None => 0,
+        };
         if queued.request.command == BazelCommand::Coverage {
             summary.coverage = self
                 .load_coverage(&queued.request.workspace, &artifacts)
@@ -1086,16 +1128,20 @@ impl InvocationService {
                     if summary.tests.len() == 1 { "" } else { "s" },
                     run_bep_outcome.recovered_test_targets
                 );
+            } else if console_tests.is_some() {
+                let passed = summary.test_counts.passed;
+                let flaky = summary.test_counts.flaky;
+                summary.headline = format!(
+                    "Bazel {} succeeded: {passed} test targets passed{} (from Bazel console summary; BEP test results unavailable)",
+                    queued.request.command,
+                    if flaky > 0 {
+                        format!(", {flaky} flaky")
+                    } else {
+                        String::new()
+                    }
+                );
             } else if summary.tests.is_empty() {
-                if let Some(passed) = bazel_passed_test_targets(&stdout)
-                    .or_else(|| bazel_passed_test_targets(&stderr))
                 {
-                    summary.test_counts.passed = passed;
-                    summary.headline = format!(
-                        "Bazel {} succeeded: {passed} test targets passed (from Bazel console summary; BEP test results unavailable)",
-                        queued.request.command
-                    );
-                } else {
                     summary.headline = if run_bep_outcome.build_success == Some(true)
                         && bep_outcome.terminal_error.is_none()
                         && !run_bep_outcome.test_result_seen
@@ -1113,6 +1159,50 @@ impl InvocationService {
                     };
                 }
             }
+        }
+        if custom_headline.is_none()
+            && !summary.success
+            && let Some((_, outcome)) = &console_tests
+            && outcome.not_passed > 0
+        {
+            let mut labels = summary
+                .tests
+                .iter()
+                .filter(|test| {
+                    matches!(
+                        test.status,
+                        TestStatus::Failed | TestStatus::TimedOut | TestStatus::Remote
+                    )
+                })
+                .map(|test| test.label.as_str())
+                .collect::<Vec<_>>();
+            let omitted = labels.len().saturating_sub(3);
+            labels.truncate(3);
+            let mut names = labels.join(", ");
+            if omitted > 0 {
+                names.push_str(&format!(", +{omitted} more"));
+            }
+            summary.headline = format!(
+                "{} {} failed: {} of {} test targets failed{}{names} (from Bazel console summary; BEP test results unavailable)",
+                if queued.driver.is_aspect() {
+                    "Aspect"
+                } else {
+                    "Bazel"
+                },
+                queued.request.command,
+                outcome.not_passed,
+                outcome.total,
+                if names.is_empty() { "" } else { ": " },
+            );
+        }
+        if custom_headline.is_none()
+            && targets_without_cases > 0
+            && let Some(selector) = &case_selector
+        {
+            summary.headline.push_str(&format!(
+                "; {targets_without_cases} test target{} executed no test cases with {selector}",
+                if targets_without_cases == 1 { "" } else { "s" }
+            ));
         }
         if !summary.success && summary.inspect_hint.is_none() {
             let hint = if summary
@@ -1645,30 +1735,6 @@ async fn wait_for_run_output_limit(stdout: &Path, stderr: &Path, maximum_bytes: 
 
 fn duration_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn bazel_passed_test_targets(output: &[u8]) -> Option<usize> {
-    String::from_utf8_lossy(output)
-        .lines()
-        .rev()
-        .find_map(|line| {
-            let line = line.trim().strip_prefix("INFO: ").unwrap_or(line.trim());
-            let rest = line.strip_prefix("Executed ")?;
-            let (executed, rest) = rest.split_once(" out of ")?;
-            let executed = executed.parse::<usize>().ok()?;
-            let (total, rest) = rest.split_once(" test")?;
-            let total = total.parse::<usize>().ok()?;
-            let rest = rest
-                .strip_prefix(": ")
-                .or_else(|| rest.strip_prefix("s: "))?;
-            let (passed, rest) = rest.split_once(" test")?;
-            let passed = passed.parse::<usize>().ok()?;
-            (total > 0
-                && executed <= total
-                && passed == total
-                && matches!(rest, " passes." | "s pass."))
-            .then_some(total)
-        })
 }
 
 pub(crate) fn cancelled_summary() -> bazel_mcp_types::InvocationSummary {

@@ -118,6 +118,9 @@ fn is_bazel_status_line(line: &str) -> bool {
 struct StarlarkDiagnosticParser {
     location: Option<DiagnosticLocation>,
     category: DiagnosticCategory,
+    /// A traceback header or frame precedes the next `Error:` line. Without
+    /// one, an `Error:` line is program output, not a Starlark failure.
+    in_traceback: bool,
 }
 
 impl Default for StarlarkDiagnosticParser {
@@ -125,6 +128,7 @@ impl Default for StarlarkDiagnosticParser {
         Self {
             location: None,
             category: DiagnosticCategory::Loading,
+            in_traceback: false,
         }
     }
 }
@@ -133,21 +137,27 @@ impl StarlarkDiagnosticParser {
     fn observe_line(&mut self, line: &str) -> Option<Diagnostic> {
         if is_starlark_traceback_header(line) {
             self.location = None;
+            self.in_traceback = true;
             if line.trim_start().starts_with("ERROR:") {
                 self.category = DiagnosticCategory::Loading;
             }
             return None;
         }
         if let Some(diagnostic) = parse_starlark_inline(line) {
+            self.in_traceback = true;
             self.location = diagnostic.location.clone();
             self.category = diagnostic.category;
             return is_starlark_root_cause(&diagnostic.message).then_some(diagnostic);
         }
         if let Some(location) = parse_starlark_traceback_location(line) {
+            self.in_traceback = true;
             self.location = Some(location);
             return None;
         }
         let message = starlark_error_message(line)?;
+        if !std::mem::take(&mut self.in_traceback) {
+            return None;
+        }
         Some(Diagnostic {
             severity: Severity::Error,
             category: self.category,
@@ -266,7 +276,13 @@ fn is_starlark_traceback_header(line: &str) -> bool {
 
 fn starlark_error_message(line: &str) -> Option<&str> {
     let line = line.trim();
-    (line.starts_with("Error in ") || line.starts_with("Error: ")).then_some(line)
+    if line.starts_with("Error in ") {
+        return Some(line);
+    }
+    // testify pads its `Error:` field with spaces and a tab before the value;
+    // Starlark writes exactly one space.
+    let message = line.strip_prefix("Error: ")?;
+    (!message.starts_with(char::is_whitespace)).then_some(line)
 }
 
 fn is_starlark_root_cause(message: &str) -> bool {
@@ -477,6 +493,19 @@ mod tests {
         .unwrap();
         assert_eq!(starlark.category, DiagnosticCategory::Loading);
         assert_eq!(starlark.location.unwrap().path, "pkg/rules.bzl");
+    }
+
+    #[test]
+    fn does_not_treat_test_framework_error_fields_as_starlark_failures() {
+        let mut diagnostics = Vec::new();
+        add_bazel_diagnostics(
+            "    --- FAIL: TestLoad (0.00s)\n        load_test.go:21:\n            Error Trace:\tload_test.go:21\n            Error:      \tReceived unexpected error:\n                        \topen config.yaml: no such file or directory\n            Test:       \tTestLoad\nError: exit status 1\n",
+            &mut diagnostics,
+        );
+        assert_eq!(diagnostics, Vec::new());
+        assert!(!is_bazel_owned_line(
+            "            Error:      \tReceived unexpected error:"
+        ));
     }
 
     #[test]

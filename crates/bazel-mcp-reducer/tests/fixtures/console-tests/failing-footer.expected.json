@@ -1,0 +1,39 @@
+{
+  "targets": [
+    {
+      "label": "//pkg:fail_test",
+      "status": "failed",
+      "failed_to_build": false,
+      "attempts": 1,
+      "duration_ms": 0,
+      "log_path": "/home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/fail_test/test.log"
+    },
+    {
+      "label": "//pkg:pass_test",
+      "status": "passed",
+      "failed_to_build": false,
+      "attempts": 1,
+      "duration_ms": 300,
+      "log_path": null
+    }
+  ],
+  "footer": {
+    "executed": 2,
+    "total": 2,
+    "passed": 1,
+    "failed": 1,
+    "failed_to_build": 0,
+    "skipped": 0
+  },
+  "diagnostics": [
+    {
+      "severity": "error",
+      "category": "test",
+      "message": "Test failed: //pkg:fail_test (Exit 1); log: /home/dev/.cache/bazel/_bazel_dev/0f3a/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/fail_test/test.log\n=== RUN   TestLoadConfig\n    config_test.go:21:\n        \tError Trace:\tpkg/config_test.go:21\n        \tError:      \tReceived unexpected error:\n        \t            \topen config.yaml: no such file or directory\n        \tTest:       \tTestLoadConfig\n--- FAIL: TestLoadConfig (0.00s)\nFAIL",
+      "location": null,
+      "target": "//pkg:fail_test",
+      "action": null,
+      "repetition_count": 1
+    }
+  ]
+}
